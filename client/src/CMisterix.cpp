@@ -409,6 +409,7 @@ void Finish(int myth, bool deleteEntities)
     {
         if (!Car(car))
             continue;
+        Command<Commands::LOCK_CAR_DOORS>(car, 1);  // (the Epsilon truck locks its passenger in)
         if (deleteEntities && !PlayerInCar(Car(car)))
             Command<Commands::DELETE_CAR>(car);
         else
@@ -417,6 +418,12 @@ void Finish(int myth, bool deleteEntities)
     if (Obj(r.object))
         Command<Commands::DELETE_OBJECT>(r.object);
     RemoveBlip(r.blip);
+    if (myth == M_EPSILON && MyRef() > 0)
+    {
+        // the script leaves these on CJ for the rest of the game; here they end with the ride
+        Command<Commands::SET_CHAR_CANT_BE_DRAGGED_OUT>(MyRef(), 0);
+        Command<Commands::SET_CHAR_STAY_IN_CAR_WHEN_JACKED>(MyRef(), 0);
+    }
     r = Run();
 
     if (CNetwork::m_bConnected)
@@ -431,35 +438,41 @@ void Finish(int myth, bool deleteEntities)
 // ------------------------------------------------------------------------------------------ the scripts
 //
 // Each myth is the body of one thread of the original script, written as a resumable function: it runs
-// until the next wait, remembers the line in r.pc and comes back there on a later frame.
+// until the next wait, remembers where it was in r.pc and comes back there on a later frame.
 
 #define MX_BEGIN()                                                                                                     \
     switch (r.pc)                                                                                                      \
     {                                                                                                                  \
     case 0:
 
-// `id` is evaluated once per use of the macro (a macro argument is expanded before it is pasted in), so the
-// assignment and the label get the same number; + 1 keeps it away from `case 0`
+// Every resume point needs one number used twice (stored in r.pc, and as the `case` label). `id` is written
+// ONCE in each macro body and kept in an enum constant, so both uses are the same number whatever the
+// preprocessor does with __COUNTER__; + 1 keeps it away from `case 0`.
 #define MX_LABEL_(id)                                                                                                  \
-    r.pc = (id);                                                                                                       \
-    case (id):;
+    {                                                                                                                  \
+        enum { mxResume = (id) };                                                                                      \
+        r.pc = mxResume;                                                                                               \
+    case mxResume:;                                                                                                    \
+    }
 #define MX_LABEL() MX_LABEL_(__COUNTER__ + 1)
 
 #define MX_WAIT_(ms, id)                                                                                               \
     do                                                                                                                 \
     {                                                                                                                  \
+        enum { mxResume = (id) };                                                                                      \
         r.wake = now + (ms);                                                                                           \
-        r.pc = (id);                                                                                                   \
+        r.pc = mxResume;                                                                                               \
         return;                                                                                                        \
-    case (id):;                                                                                                        \
+    case mxResume:;                                                                                                    \
     } while (0)
 #define MX_WAIT(ms) MX_WAIT_(ms, __COUNTER__ + 1)
 
 #define MX_WAIT_UNTIL_(condition, id)                                                                                  \
     do                                                                                                                 \
     {                                                                                                                  \
-        r.pc = (id);                                                                                                   \
-    case (id):                                                                                                         \
+        enum { mxResume = (id) };                                                                                      \
+        r.pc = mxResume;                                                                                               \
+    case mxResume:                                                                                                     \
         if (!(condition))                                                                                              \
             return;                                                                                                    \
     } while (0)
@@ -469,9 +482,10 @@ void Finish(int myth, bool deleteEntities)
 #define MX_LOAD_(id, ...)                                                                                              \
     do                                                                                                                 \
     {                                                                                                                  \
+        enum { mxResume = (id) };                                                                                      \
         r.loadStart = now;                                                                                             \
-        r.pc = (id);                                                                                                   \
-    case (id):                                                                                                         \
+        r.pc = mxResume;                                                                                               \
+    case mxResume:                                                                                                     \
     {                                                                                                                  \
         static const int ids[] = {__VA_ARGS__};                                                                        \
         if (!ModelsReady(ids, (int)(sizeof(ids) / sizeof(ids[0]))))                                                    \
@@ -1006,7 +1020,8 @@ void Care(int myth, unsigned int now)
         Finish(myth, true);
         return;
     }
-    if (hasEntities && nearest > std::max(FAR_DISTANCE, TRIGGERS[myth].r + 150.0f))
+    // (only once the script is over: the Epsilon truck, for one, is created 2 km below its player)
+    if (r.bodyDone && hasEntities && nearest > std::max(FAR_DISTANCE, TRIGGERS[myth].r + 150.0f))
     {
         if (r.farSince == 0)
             r.farSince = now;
@@ -1114,8 +1129,7 @@ const GeneratorDef GENERATORS[] = {
 int s_pickups[PICKUP_COUNT];
 int s_cashPickup = -1;
 int s_baseBlip = -1;
-bool s_worldApplied = false;      // pickups, zones, blip: once per game session
-bool s_generatorsCreated = false; // by the host, once per game session
+bool s_worldApplied = false;  // pickups, zones, car generators, blip: once per game session
 bool s_nessieKilledMe = false;
 bool s_gotParachute = false;
 unsigned int s_lastHazard = 0;
@@ -1142,7 +1156,6 @@ void ResetSession()
     s_cashPickup = -1;
     s_baseBlip = -1;
     s_worldApplied = false;
-    s_generatorsCreated = false;
     s_nessieKilledMe = false;
     s_gotParachute = false;
     s_playableSince = 0;
@@ -1210,8 +1223,8 @@ void LocalNessie(CPlayerPed* me, unsigned int now)
     for (int i = 0; i < CPools::ms_pPedPool->m_nSize; i++)
     {
         CPed* ped = CPools::ms_pPedPool->GetAt(i);
-        if (!ped || ped == me || ped->m_nModelIndex != 209 || ped->IsPlayer())
-            continue;
+        if (!ped || ped == me || ped->m_nModelIndex != 209 || ped->IsPlayer() || ped->m_nCreatedBy != 2)
+            continue;  // (2 = created by a script: the monster, not a pedestrian that shares its model)
         CVector n = ped->GetPosition();
         if (!InBox(n, t.x, t.y, t.z, 600.0f) || !InBox(pos, n.x, n.y, n.z, 50.0f))
             continue;
@@ -1347,10 +1360,8 @@ void CMisterix::Process()
     {
         s_worldApplied = true;
         ApplyWorld();
-    }
-    if (settled && !s_generatorsCreated && CLocalPlayer::m_bIsHost)
-    {
-        s_generatorsCreated = true;
+        // on every PC, like the car generators of the game's own script: each game parks them when its
+        // player comes close, and the co-op does not park a second one where somebody's car already is
         CreateGenerators();
     }
 
