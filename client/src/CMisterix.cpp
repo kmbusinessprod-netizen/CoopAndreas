@@ -1080,6 +1080,8 @@ void Care(int myth, unsigned int now)
         r.farSince = 0;
 }
 
+void SetDiscovered(uint32_t mask);  // (the guide, below)
+
 void StartMyth(int myth)
 {
     Run& r = s_runs[myth];
