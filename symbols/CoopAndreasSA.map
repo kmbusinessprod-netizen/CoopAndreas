@@ -1,6 +1,6 @@
  CoopAndreasSA
 
- Timestamp is 6b1e1224 (Sun Dec 13 03:33:56 2026)
+ Timestamp is 6b1e1411 (Sun Dec 13 03:42:09 2026)
 
  Preferred load address is 10000000
 
@@ -7248,7 +7248,7 @@
  0002:000036bc       ??_C@_0BE@CKABOKGD@CoopAndreas_crashes@ 101666bc     CCrashLog.cpp.obj
  0002:000036d0       ??_C@_0DG@BOGFNADJ@CoopAndreas_crashes?2?$CF04d?9?$CF02d?9?$CF0@ 101666d0     CCrashLog.cpp.obj
  0002:00003708       ??_C@_0BG@CGDJIDPA@Memory?5dump?5saved?5to?5@ 10166708     CCrashLog.cpp.obj
- 0002:00003720       ??_C@_08FECODMPG@03?333?304@ 10166720     CCrashLog.cpp.obj
+ 0002:00003720       ??_C@_08BJAEGGNK@03?341?317@ 10166720     CCrashLog.cpp.obj
  0002:0000372c       ??_C@_0M@HMJEOIGD@Dec?513?52026@ 1016672c     CCrashLog.cpp.obj
  0002:00003738       ??_C@_0BI@GLFIECHI@?0?5CoopAndreas?5v?$CFs?5?$CFs?5?$CFs@ 10166738     CCrashLog.cpp.obj
  0002:00003750       ??_C@_0CE@GFMCACCH@?$AN?6Unhandled?5exception?5at?50x?$CFp?5in@ 10166750     CCrashLog.cpp.obj
