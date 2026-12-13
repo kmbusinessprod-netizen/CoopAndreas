@@ -44,6 +44,7 @@ private:
     static void BuildCheats(CModMenu* m);
     static void BuildCheatCategory(CModMenu* m, int category);
     static void BuildMissions(CModMenu* m);
+    static void BuildMysteries(CModMenu* m);
     static void BuildWeapons(CModMenu* m);
     static void BuildTuning(CModMenu* m);
     static void BuildVehicles(CModMenu* m);

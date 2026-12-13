@@ -1,12 +1,16 @@
 #include "stdafx.h"
 #include "CMisterix.h"
 #include <chrono>
+#include <fstream>
+#include <string>
 
 using P = Packets::Misterix::Misterix;
 
 uint8_t CMisterix::ms_aState[P::MAX_MYTHS] = {};
 CNetworkPlayer* CMisterix::ms_apOwner[P::MAX_MYTHS] = {};
 uint32_t CMisterix::ms_anIdleAt[P::MAX_MYTHS] = {};
+uint32_t CMisterix::ms_nDiscovered = 0;
+static bool s_progressLoaded = false;
 
 static const uint32_t OWNER_LEFT_COOLDOWN_S = 30;
 static const uint32_t MAX_COOLDOWN_S = 3600;
@@ -18,10 +22,38 @@ static uint32_t NowMs()
     return (uint32_t)duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
+// misterix.txt: one name per line (P::NAMES), the myths the group has found. It survives server restarts.
+void CMisterix::LoadProgress()
+{
+    if (s_progressLoaded)
+        return;
+    s_progressLoaded = true;
+    std::ifstream file("misterix.txt");
+    std::string line;
+    while (std::getline(file, line))
+    {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+            line.pop_back();
+        for (int i = 0; i < P::MYTH_COUNT; i++)
+            if (line == P::NAMES[i])
+                ms_nDiscovered |= 1u << i;
+    }
+}
+
+void CMisterix::SaveProgress()
+{
+    std::ofstream file("misterix.txt", std::ios::trunc);
+    for (int i = 0; i < P::MYTH_COUNT; i++)
+        if (ms_nDiscovered & (1u << i))
+            file << P::NAMES[i] << "\n";
+}
+
 void CMisterix::SendTable(CNetworkPlayer* onlyTo)
 {
+    LoadProgress();
     P p{};
     p.kind = P::TABLE;
+    p.discovered = ms_nDiscovered;
     for (int i = 0; i < P::MAX_MYTHS; i++)
         p.states[i] = ms_aState[i];
     if (onlyTo)
@@ -46,6 +78,12 @@ void CMisterix::OnPacket(P* packet, CNetworkPlayer* player)
         }
         ms_aState[myth] = P::ACTIVE;
         ms_apOwner[myth] = player;
+        LoadProgress();
+        if (myth < P::MYTH_COUNT && !(ms_nDiscovered & (1u << myth)))
+        {
+            ms_nDiscovered |= 1u << myth;
+            SaveProgress();
+        }
 
         P start{};
         start.kind = P::START;

@@ -12,6 +12,10 @@ public:
 
 private:
     static void SendTable(CNetworkPlayer* onlyTo = nullptr);
+    static void LoadProgress();
+    static void SaveProgress();
+
+    static uint32_t ms_nDiscovered;  // the group's progress (misterix.txt)
 
     static uint8_t ms_aState[Packets::Misterix::Misterix::MAX_MYTHS];
     static CNetworkPlayer* ms_apOwner[Packets::Misterix::Misterix::MAX_MYTHS];

@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 // [private build] Misterix Mod (Automan & Zeb89, repack 2021) inside the co-op.
 //
 // The original mod lives in its own main.scm: 22 threads that wait for CJ at some spot and create a
@@ -20,4 +21,11 @@ public:
     static void OnPedDamagedNetworkPlayer(CEntity* damager, CPed* victim, int weaponType, float damage);
 
     static bool IsInstalled();
+
+    // the bestiary (F2 menu): one progress for the whole server
+    static int GuideCount();
+    static int DiscoveredCount();
+    static std::string BestiaryLabel(int i);  // "??? - Angel Pine" until the group finds it
+    static std::string BestiaryState(int i);  // free / awake / resting
+    static std::string BestiaryHint(int i);
 };

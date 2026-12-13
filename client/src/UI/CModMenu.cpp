@@ -5,6 +5,7 @@
 #include "CSkinImport.h"
 #include "CKamehameha.h"
 #include "CGenkidama.h"
+#include "CMisterix.h"
 #include "CGravityGun.h"
 #include "CEmoteWheel.h"
 #include "CFlight.h"
@@ -80,6 +81,12 @@ void CModMenu::BuildRoot(CModMenu* m)
             {"Armas", nullptr, nullptr, BuildWeapons},
             {"Teletransporte", nullptr, nullptr, BuildTeleport},
             {"Misiones", nullptr, nullptr, BuildMissions},
+            {"Misterios",
+                []
+                {
+                    return std::to_string(CMisterix::DiscoveredCount()) + "/" + std::to_string(CMisterix::GuideCount());
+                },
+                nullptr, BuildMysteries},
             {"Guardar partida", nullptr,
                 []
                 {
@@ -788,6 +795,19 @@ void CModMenu::BuildMissions(CModMenu* m)
 
 // ------------------------------------------------------------------------------------------------
 // weapons: everything, including the ones no cheat gives (they add to what you carry)
+
+// the bestiary of the Misterix myths: the group's progress, names only once somebody has found them
+void CModMenu::BuildMysteries(CModMenu* m)
+{
+    std::vector<Item> items;
+    for (int i = 0; i < CMisterix::GuideCount(); i++)
+    {
+        items.push_back({CMisterix::BestiaryLabel(i), [i] { return CMisterix::BestiaryState(i); },
+            [i] { SetStatus(CMisterix::BestiaryHint(i)); }, nullptr});
+    }
+    m->Open("MISTERIOS " + std::to_string(CMisterix::DiscoveredCount()) + "/" + std::to_string(CMisterix::GuideCount()),
+        items);
+}
 
 void CModMenu::BuildWeapons(CModMenu* m)
 {

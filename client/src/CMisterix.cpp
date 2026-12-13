@@ -46,6 +46,7 @@ enum eMyth
     M_COUNT
 };
 static_assert(M_COUNT <= P::MAX_MYTHS, "too many myths for the packet");
+static_assert(M_COUNT == P::MYTH_COUNT, "misterix.h NAMES must list the myths in this order");
 
 struct Trigger
 {
@@ -74,6 +75,49 @@ const Trigger TRIGGERS[M_COUNT] = {
     {1271.765f, 295.104f, 18.8828f, 8.0f, 600, "SAMARA"},          // 70722
     {1404.796f, 1059.088f, 10.8203f, 100.0f, 300, "GLOOP"},        // 70979
 };
+
+// The guide: a "?" on the map for each myth that can be woken up, a vague hint when somebody gets close and
+// the bestiary of the F2 menu. Text without accents: the game's font has none.
+struct Guide
+{
+    bool marker;    // a "?" on the map (the two of the Chuckup base have the base icon already)
+    float x, y, z;  // where the "?" goes: the spot, or the door that leads to it when it is inside
+    const char* name;
+    const char* zone;
+    const char* hint;
+};
+
+const Guide GUIDES[M_COUNT] = {
+    {true, -2229.3601f, -1149.094f, 15.6719f, "Piggsy", "Angel Pine",
+        "Se escucha una motosierra entre los arboles..."},
+    {true, -865.3514f, -2181.0029f, 26.4099f, "Bigfoot", "Back o Beyond", "Hay huellas enormes en el barro..."},
+    {true, 2007.941f, -132.3266f, 0.6068f, "Monstruo del lago", "Red County", "Algo grande se mueve bajo el agua..."},
+    // the house is interior 3: the "?" goes on its front door
+    {true, 2495.3f, -1687.5f, 13.5f, "Fantasma de los Johnson", "Grove Street",
+        "Hace un frio extrano en esta casa..."},
+    {true, -529.9094f, -102.789f, 63.2969f, "Leatherface", "Red County", "Huele a carne podrida..."},
+    {true, -1640.663f, -2239.396f, 31.4766f, "Jason", "Shady Creeks", "Hay una mascara de hockey tirada en el suelo..."},
+    {true, -2582.4231f, -1543.739f, 434.9845f, "Yeti", "Monte Chiliad", "Algo aulla en lo alto de la montana..."},
+    {true, 228.7055f, 2503.0061f, 16.4844f, "OVNI", "Verdant Meadows", "Luces raras en el cielo del desierto..."},
+    {true, -1964.176f, 639.2203f, 46.5625f, "Nemesis", "San Fierro", "Pasos pesados... alguien busca a los S.T.A.R.S."},
+    {true, -227.1285f, 2694.634f, 62.6875f, "Vaquero fantasma", "Las Payasadas", "Una armonica suena con el viento..."},
+    {true, -418.1245f, 1361.887f, 12.6535f, "Demonios", "Green Palms", "Huele a azufre..."},
+    {true, 1088.856f, 1072.5909f, 10.8359f, "Lagarto karateka", "Las Venturas", "Ruidos de pelea... pero no se ve a nadie."},
+    {false, 1404.796f, 1059.088f, 10.8203f, "Hombres de negro", "Base Chuckup", nullptr},
+    // inside the sky temple: the "?" on the mod's door "DUMP003" (vegasN.ipl)
+    {true, 1415.2f, 2027.0f, 13.65f, "Predicador Epsilon", "Las Venturas", "Una voz repite: Kifflom..."},
+    // the temple floor reached through the offices of the base (doors "OFFICES" and "DUNMP200")
+    {true, 1374.653f, 1019.972f, 10.8f, "Camion Epsilon", "Base Chuckup",
+        "Detras de estas oficinas hay algo que no deberia estar aqui..."},
+    // the underground lab (door "BEIAMME")
+    {true, 1464.105f, 1045.14f, 10.8f, "Laboratorio", "Base Chuckup", "Se oyen voces bajo tierra..."},
+    {true, 1271.765f, 295.104f, 18.8828f, "Samara", "Montgomery", "Una nina llora dentro de un pozo..."},
+    {false, 1404.796f, 1059.088f, 10.8203f, "Barril verde", "Base Chuckup", nullptr},
+};
+
+const float HINT_DISTANCE = 120.0f;  // a hint when somebody gets this close to a sleeping myth...
+const float HINT_RESET = 250.0f;     // ...once per visit: again after going this far
+const int SPRITE_MYSTERY = 37;       // the game's "?" radar icon
 
 struct Hunter
 {
@@ -108,6 +152,10 @@ struct Run
 
 Run s_runs[M_COUNT];
 uint8_t s_table[M_COUNT] = {};            // the server's table (offline: mine)
+uint32_t s_discovered = 0;                // the group's progress (from the server)
+bool s_tableSeen = false;                 // the first table of a session only sets it, without announcing
+int s_markers[M_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+bool s_hinted[M_COUNT] = {};
 unsigned int s_lastRequest[M_COUNT] = {};
 unsigned int s_offlineIdleAt[M_COUNT] = {};
 
@@ -1042,6 +1090,11 @@ void StartMyth(int myth)
     r.startedAt = Now();
     r.wake = Now();
     s_table[myth] = P::ACTIVE;
+    if (!CNetwork::m_bConnected)
+    {
+        s_tableSeen = true;
+        SetDiscovered(s_discovered | (1u << myth));
+    }
     printf("[Misterix] despierta '%s'\n", TRIGGERS[myth].name);
 }
 
@@ -1146,6 +1199,88 @@ struct
     bool done = false;
 } s_puke;
 
+// ------------------------------------------------------------------------------------------ the guide
+
+int CountDiscovered()
+{
+    int n = 0;
+    for (int i = 0; i < M_COUNT; i++)
+        if (s_discovered & (1u << i))
+            n++;
+    return n;
+}
+
+void SetDiscovered(uint32_t mask)
+{
+    mask &= (1u << M_COUNT) - 1;
+    uint32_t added = mask & ~s_discovered;
+    s_discovered = mask;
+    if (!s_tableSeen)
+    {
+        s_tableSeen = true;  // what the group had found before I came in: no announcement
+        return;
+    }
+    for (int i = 0; i < M_COUNT; i++)
+    {
+        if (!(added & (1u << i)))
+            continue;
+        CChat::AddMessage("{c7a6ff}[Misterix] {d6dce8}Misterio descubierto: {ffffff}%s {d6dce8}(%d/%d)", GUIDES[i].name,
+            CountDiscovered(), M_COUNT);
+        char text[160];
+        sprintf_s(text, "~y~Misterio descubierto~s~: %s (%d/%d)", GUIDES[i].name, CountDiscovered(), M_COUNT);
+        CHud::SetHelpMessage(text, true, false, false);
+    }
+}
+
+// the "?" of every myth that can be woken up now, and the hint for whoever gets close to one
+void UpdateGuide(CPlayerPed* me, bool settled, unsigned int now)
+{
+    static unsigned int lastRun = 0, lastHint = 0;
+    if (now - lastRun < 500)
+        return;
+    lastRun = now;
+
+    CVector pos = me->GetPosition();
+    for (int i = 0; i < M_COUNT; i++)
+    {
+        const Guide& g = GUIDES[i];
+        // (created once the game has settled; dying or a cutscene does not take them away)
+        bool show = g.marker && s_table[i] == P::IDLE && (settled || s_markers[i] != -1);
+        if (show && s_markers[i] == -1)
+        {
+            s_markers[i] = AddBlip(BLIP_COORD, BLIP_DISPLAY_BLIP_ONLY, SPRITE_MYSTERY, g.x, g.y, g.z);
+            // short range, like the shops: always on the big map, on the radar only when it is close
+            int index = s_markers[i] != -1 ? CRadar::GetActualBlipArrayIndex(s_markers[i]) : -1;
+            if (index != -1)
+                CRadar::ms_RadarTrace[index].m_bShortRange = 1;
+        }
+        else if (!show && s_markers[i] != -1)
+            RemoveBlip(s_markers[i]);
+
+        if (!g.hint)
+            continue;
+        float d = (pos - CVector(g.x, g.y, g.z)).Magnitude();
+        if (d > HINT_RESET)
+            s_hinted[i] = false;
+        else if (settled && !s_hinted[i] && d < HINT_DISTANCE && s_table[i] == P::IDLE && now - lastHint > 8000)
+        {
+            s_hinted[i] = true;
+            lastHint = now;
+            CHud::SetHelpMessage(g.hint, false, false, false);
+        }
+    }
+}
+
+void ClearGuide()
+{
+    // (a handle of a game that is gone does not match any blip anymore: removing it does nothing)
+    for (int i = 0; i < M_COUNT; i++)
+    {
+        RemoveBlip(s_markers[i]);
+        s_hinted[i] = false;
+    }
+}
+
 void ResetSession()
 {
     // a new game: every handle of the old one is gone with it
@@ -1154,7 +1289,9 @@ void ResetSession()
     for (int& p : s_pickups)
         p = -1;
     s_cashPickup = -1;
-    s_baseBlip = -1;
+    RemoveBlip(s_baseBlip);  // (a reconnect keeps the same game: no second base icon)
+    ClearGuide();
+    s_tableSeen = false;
     s_worldApplied = false;
     s_nessieKilledMe = false;
     s_gotParachute = false;
@@ -1365,6 +1502,8 @@ void CMisterix::Process()
         CreateGenerators();
     }
 
+    UpdateGuide(me, settled, now);
+
     if (settled)
     {
         LocalNessie(me, now);
@@ -1433,6 +1572,7 @@ void CMisterix::OnPacket(Packets::Misterix::Misterix* packet)
             if (!s_runs[i].active)
                 s_table[i] = packet->states[i];
         }
+        SetDiscovered(packet->discovered);
         break;
     case P::START:
         if (packet->myth < M_COUNT)
@@ -1488,4 +1628,48 @@ void CMisterix::OnPedDamagedNetworkPlayer(CEntity* damager, CPed* victim, int we
     p.target = player->m_playerId.value();
     p.amount = damage;
     GetPacketFactory().Send(p);
+}
+
+int CMisterix::GuideCount()
+{
+    return M_COUNT;
+}
+
+int CMisterix::DiscoveredCount()
+{
+    return CountDiscovered();
+}
+
+std::string CMisterix::BestiaryLabel(int i)
+{
+    if (i < 0 || i >= M_COUNT)
+        return "";
+    bool found = (s_discovered & (1u << i)) != 0;
+    return std::string(found ? GUIDES[i].name : "???") + " - " + GUIDES[i].zone;
+}
+
+std::string CMisterix::BestiaryState(int i)
+{
+    if (i < 0 || i >= M_COUNT || !IsInstalled())
+        return "";
+    switch (s_table[i])
+    {
+    case P::IDLE:
+        return "~g~libre";
+    case P::ACTIVE:
+        return "~r~despierto";
+    default:
+        return "descansando";
+    }
+}
+
+std::string CMisterix::BestiaryHint(int i)
+{
+    if (i < 0 || i >= M_COUNT)
+        return "";
+    if (!IsInstalled())
+        return "Falta la carpeta modloader\\Misterix Mod";
+    if (GUIDES[i].hint)
+        return GUIDES[i].hint;
+    return "Explora la base Chuckup de Las Venturas...";
 }

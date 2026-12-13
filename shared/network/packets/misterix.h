@@ -17,6 +17,8 @@
 //   REQUEST  player -> server             "I am standing on the trigger of myth N"
 //   START    server -> that player        "it is yours: create it"
 //   TABLE    server -> everyone           the state of every myth (on every change and every few seconds)
+//                                         and `discovered`: which ones the group has found (bit per myth),
+//                                         one progress for the whole server, kept in misterix.txt
 //   DONE     owner  -> server             "myth N is over" (value = seconds until it can happen again)
 //   HIT      owner  -> server -> everyone a monster of the owner hit player `target` in melee (the ped sync
 //                                         does not carry melee): `amount` of damage for that player
@@ -28,6 +30,11 @@ class Misterix : public Packet
 
 public:
     static constexpr int MAX_MYTHS = 24;
+    static constexpr int MYTH_COUNT = 18;
+    // the order of the client's myths; the names are what misterix.txt stores
+    static constexpr const char* NAMES[MYTH_COUNT] = {"PIG", "BIGF", "NESSIE", "GHOST", "LEATHER", "JASON",
+        "YETI", "ALIEN", "NEMESIS", "COWBOY", "DEAMON", "LIZARD", "CHUCKUP", "KIFFLOM", "EPSILON", "WORK",
+        "SAMARA", "GLOOP"};
 
     enum eKind : uint8_t
     {
@@ -52,6 +59,7 @@ public:
     uint32_t target = 0;  // HIT: playerid_t::value() of the player that was hit
     float amount = 0.0f;  // HIT: damage
     uint8_t states[MAX_MYTHS] = {};  // TABLE
+    uint32_t discovered = 0;         // TABLE: bit N = myth N found by the group
 
 private:
     template <typename Stream>
@@ -67,6 +75,7 @@ private:
         {
             serialize_uint8(stream, states[i]);
         }
+        serialize_uint32(stream, discovered);
         return true;
     }
 };
