@@ -1,0 +1,73 @@
+#pragma once
+
+#include "config.h"
+#include "network/packet.h"
+#include "network/packet_types.h"
+#include "network/serializable_types.h"
+#include "serialize.h"
+
+// [private build] Misterix Mod (myths of San Andreas) shared between the players.
+//
+// Every myth (Piggsy, Bigfoot, the UFO...) exists once for the whole server. The server keeps the table:
+//   IDLE      nobody woke it up yet
+//   ACTIVE    one player (the owner) woke it up: his game creates the monster and runs its script; the
+//             monster reaches everybody else through the normal ped/vehicle sync
+//   COOLDOWN  it is over, it can be woken up again in a while
+//
+//   REQUEST  player -> server             "I am standing on the trigger of myth N"
+//   START    server -> that player        "it is yours: create it"
+//   TABLE    server -> everyone           the state of every myth (on every change and every few seconds)
+//   DONE     owner  -> server             "myth N is over" (value = seconds until it can happen again)
+//   HIT      owner  -> server -> everyone a monster of the owner hit player `target` in melee (the ped sync
+//                                         does not carry melee): `amount` of damage for that player
+namespace Packets::Misterix
+{
+class Misterix : public Packet
+{
+    DEFINE_PACKET_TYPE(Misterix, ePacketType::MISTERIX, ePacketChannel::SYSTEM);
+
+public:
+    static constexpr int MAX_MYTHS = 24;
+
+    enum eKind : uint8_t
+    {
+        REQUEST = 0,
+        START = 1,
+        TABLE = 2,
+        DONE = 3,
+        HIT = 4,
+    };
+
+    enum eState : uint8_t
+    {
+        IDLE = 0,
+        ACTIVE = 1,
+        COOLDOWN = 2,
+    };
+
+    SenderPlayerId senderPlayerid{};
+    uint8_t kind = REQUEST;
+    uint8_t myth = 0;
+    uint16_t value = 0;
+    uint32_t target = 0;  // HIT: playerid_t::value() of the player that was hit
+    float amount = 0.0f;  // HIT: damage
+    uint8_t states[MAX_MYTHS] = {};  // TABLE
+
+private:
+    template <typename Stream>
+    bool Serialize(Stream& stream)
+    {
+        serialize_object(stream, senderPlayerid);
+        serialize_uint8(stream, kind);
+        serialize_uint8(stream, myth);
+        serialize_uint16(stream, value);
+        serialize_uint32(stream, target);
+        serialize_float(stream, amount);
+        for (int i = 0; i < MAX_MYTHS; i++)
+        {
+            serialize_uint8(stream, states[i]);
+        }
+        return true;
+    }
+};
+}  // namespace Packets::Misterix

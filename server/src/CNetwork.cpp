@@ -10,6 +10,7 @@
 #include "CProximityOwnership.h"
 #include "CCheatVote.h"
 #include "CGenkidama.h"
+#include "CMisterix.h"
 #include <network/packets/vehicles.h>
 #include <network/packets/peds.h>
 #include <network/packets/scripts.h>
@@ -47,6 +48,7 @@ bool CNetwork::Init(unsigned short port)
         CProximityOwnership::Update();  // [private build]
         CCheatVote::Update();
         CGenkidama::Update();
+        CMisterix::Update();
 
         while (enet_host_service(pENetHost, &eNetEvent, 1) > 0)
         {
@@ -127,6 +129,7 @@ void CNetwork::HandlePlayerDisconnected(ENetEvent& event)
 
     CCheatVote::PlayerLeft(pNetworkPlayer);  // [private build]
     CGenkidama::PlayerLeft(pNetworkPlayer);
+    CMisterix::PlayerLeft(pNetworkPlayer);
     CNetworkPlayerManager::Remove(pNetworkPlayer);
 
     Packets::System::PlayerDisconnected playerDisconnected{};

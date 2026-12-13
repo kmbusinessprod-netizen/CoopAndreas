@@ -1,6 +1,8 @@
 #include "stdafx.h"
 #include "network/packets/skin.h"
 #include "network/packets/genkidama.h"
+#include "network/packets/misterix.h"
+#include "CMisterix.h"
 #include "CGenkidama.h"
 #include <map>
 #include <fstream>
@@ -85,4 +87,9 @@ PACKET_HANDLER(ePacketType::PLAYER_POWER, Packets::Skin::PlayerPower* pPower, CN
 PACKET_HANDLER(ePacketType::GENKIDAMA, Packets::Genkidama::Genkidama* pPacket, CNetworkPlayer* pNetworkPlayer)
 {
 	CGenkidama::OnPacket(pPacket, pNetworkPlayer);
+}
+
+PACKET_HANDLER(ePacketType::MISTERIX, Packets::Misterix::Misterix* pPacket, CNetworkPlayer* pNetworkPlayer)
+{
+	CMisterix::OnPacket(pPacket, pNetworkPlayer);
 }

@@ -7,8 +7,12 @@
 
 CNetworkPed::CNetworkPed(pedid_t pedid, int modelId, ePedType pedType, CVector pos, unsigned char createdBy, char specialModelName[])
 {
-    // [private build] a full ped pool makes `new CPed` return NULL and the constructor crash on it
-    if (!CPoolGuard::EnsureFreePedSlot())
+    // [private build] a full ped pool makes `new CPed` return NULL and the constructor crash on it.
+    // Same for a model this game does not have (the other player runs a mod that adds ped models, like
+    // Misterix with 265/266, and this PC does not): no ped here instead of a crash.
+    bool bKnownModel = modelId >= 0 && modelId < 20000 && CModelInfo::ms_modelInfoPtrs[modelId] != nullptr &&
+                       CModelInfo::ms_modelInfoPtrs[modelId]->GetModelType() == MODEL_INFO_PED;
+    if (!bKnownModel || !CPoolGuard::EnsureFreePedSlot())
     {
         m_pedId = pedid;
         m_nPedType = pedType;

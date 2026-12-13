@@ -39,6 +39,7 @@
 #include <CEmoteWheel.h>
 #include <CFlight.h>
 #include <CGenkidama.h>
+#include <CMisterix.h>
 #include <CTrace.h>
 #include <network/packets/scripts.h>
 
@@ -102,6 +103,7 @@ public:
             CEmoteWheel::Process();
             CFlight::Process();
             CGenkidama::Process();
+            CMisterix::Process();
             CUnlockAll::Process();
             CPropertySync::Process();
             CFixes::Process();

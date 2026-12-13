@@ -2,6 +2,7 @@
 #include "PlayerHooks.h"
 #include "CKeySync.h"
 #include "CAimSync.h"
+#include "CMisterix.h"
 #include <game_sa/CPedDamageResponseInfo.h>
 #include <CPacketBuffer.h>
 #include <CServerTime.h>
@@ -244,6 +245,12 @@ void __fastcall CPedDamageResponseCalculator__ComputeWillKillPed_Hook(
     // players
     if (auto networkPlayer = CNetworkPlayerManager::GetPlayer(ped))
     {
+        // [private build] the damage is thrown away below (his own PC decides his health). A melee hit of
+        // one of my Misterix monsters would never reach him: tell him.
+        // CPedDamageResponseCalculator: +0x0 m_pDamager, +0xC m_weaponType
+        CMisterix::OnPedDamagedNetworkPlayer(*(CEntity**)This, ped, *(int*)(This + 0xC),
+            dmgResponse->m_fDamageHealth + dmgResponse->m_fDamageArmor);
+
         if (networkPlayer->m_onFootSnapshotInterpolated.healthSnapshot.iHealth >= 1.0f)
         {
             ped->m_fHealth = networkPlayer->m_onFootSnapshotInterpolated.healthSnapshot.iHealth;
