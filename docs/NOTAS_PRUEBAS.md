@@ -362,3 +362,22 @@ Direcciones = gta_sa.exe 1.0 US (HOODLUM, MD5 170b3a9108687b26da2d8901c6948a18).
 - Vuelo: pitch de camara x2.4, subida recta = 3.5x la velocidad de la barra; flotar arriba/abajo 0.95x; nivel < 3 hacia adelante usa FALL_SkyDive (pose tranquila, como los costados).
 - Kamehameha: poses invertidas (carga 70%, disparo 25%).
 - Genkidama: anims de yuanqidan.ifp (dbz_1 carga, dbz_2 lanzar). Explosion nivel bomba: onda que se expande hasta 260 m en 4 s y golpea al pasar; <60 m muerte; peatones <200 m mueren; autos <170 m destruidos (<100 m explotan), todos salen volando; hongo de explosiones FX (explosion_large, prt_smoke_huge) hasta 150 m de alto, 45 fuegos que se apagan a los 30 s. Lanzador inmune a explosion/fuego 10 s. Cooldown 3 min.
+
+## Misterix Mod compartido (build 72fcf13) - SIN PROBAR EN JUEGO
+- El Misterix (repack 2021) vive en su main.scm: 22 hilos nuevos + cambios de inicio. El coop usa
+  CoopAndreas\main.scm, asi que los hilos se reescribieron en C++ (client/src/CMisterix.cpp), instruccion
+  por instruccion (los offsets de los comentarios son del main.scm del Misterix).
+- Datos (modelos, mapa, ide, handling, gxt): ModLoader, carpeta modloader\Misterix Mod SIN data\script
+  (si se deja el main.scm del Misterix ahi, std.scm de ModLoader pisa el del coop).
+- Reparto: 18 mitos crean peds/autos sincronizados -> un dueño por mito, lo decide el servidor
+  (server/src/CMisterix.cpp, paquete MISTERIX: REQUEST/START/TABLE/DONE/HIT). El dueño crea el monstruo;
+  llega a los demas por la sync normal de peds. Al terminar: COOLDOWN (rearm por mito) y vuelve a IDLE.
+- Monstruos: persiguen al jugador vivo mas cercano (UpdateHunters). Los golpes cuerpo a cuerpo a jugadores
+  remotos se reenvian (HIT) desde el hook de ComputeWillKillPed, porque la sync de peds no lleva melee.
+- NO se pone 02A9 (solo dañable por el jugador): el juego solo acepta daño del jugador LOCAL.
+- Locales en cada PC: pickups, zonas de bandas, generadores de autos (_MIB__), radiacion Area 69,
+  muerte junto a Nessie, paracaidas del templo, vomito, blip de Chuckup.
+- No portado: meditacion que acelera el reloj (68052), desbloqueos/dinero/traje del inicio.
+- CNetworkPed: modelo de ped desconocido -> no se crea (antes crash) (jugador sin Misterix).
+- Dudas a probar: ModLoader + coop arrancan juntos?; fantasma de la casa (se uso el interior actual en vez
+  de 5); daño de armas de fuego de monstruos a jugadores remotos (depende de PED_SHOT_SYNC).
