@@ -233,6 +233,11 @@ PACKET_HANDLER(ePacketType::GENKIDAMA, Packets::Genkidama::Genkidama* pPacket)
     CGenkidama::OnPacket(pPacket);
 }
 
+PACKET_HANDLER(ePacketType::PLAYER_INTERACT, Packets::Skin::PlayerInteract* pPacket)
+{
+    CEmoteWheel::OnInteractPacket(pPacket);
+}
+
 PACKET_HANDLER(ePacketType::MISTERIX, Packets::Misterix::Misterix* pPacket)
 {
     CMisterix::OnPacket(pPacket);

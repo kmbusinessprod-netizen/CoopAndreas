@@ -102,4 +102,35 @@ private:
         return true;
     }
 };
+// [private build] interaction wheel (hold J next to somebody): handshake, kiss, slap... with a player or
+// any ped. Every PC plays both animations; the target player's own PC turns him and plays his part.
+class PlayerInteract : public Packet
+{
+    DEFINE_PACKET_TYPE(PlayerInteract, ePacketType::PLAYER_INTERACT, ePacketChannel::EVENT);
+
+public:
+    SenderPlayerId senderPlayerid{};
+    uint8_t interaction = 0;
+    uint8_t targetKind = 0;  // 0 a player, 1 a synced ped, 2 a ped only the sender has (nobody else plays it)
+    playerid_t targetPlayer{};
+    pedid_t targetPed{};
+    float x = 0.0f, y = 0.0f, z = 0.0f;  // the sender, already placed in front of the target
+    float heading = 0.0f;                // the sender's heading (radians)
+
+private:
+    template <typename Stream>
+    bool Serialize(Stream& stream)
+    {
+        serialize_object(stream, senderPlayerid);
+        serialize_uint8(stream, interaction);
+        serialize_uint8(stream, targetKind);
+        serialize_playerid(stream, targetPlayer);
+        serialize_pedid(stream, targetPed);
+        serialize_float(stream, x);
+        serialize_float(stream, y);
+        serialize_float(stream, z);
+        serialize_float(stream, heading);
+        return true;
+    }
+};
 }  // namespace Packets::Skin

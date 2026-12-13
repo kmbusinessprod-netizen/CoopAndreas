@@ -93,3 +93,9 @@ PACKET_HANDLER(ePacketType::MISTERIX, Packets::Misterix::Misterix* pPacket, CNet
 {
 	CMisterix::OnPacket(pPacket, pNetworkPlayer);
 }
+
+PACKET_HANDLER(ePacketType::PLAYER_INTERACT, Packets::Skin::PlayerInteract* pPacket, CNetworkPlayer* pNetworkPlayer)
+{
+	pPacket->senderPlayerid = pNetworkPlayer->m_playerId;
+	GetPacketFactory().SendToAll(*pPacket, pNetworkPlayer);
+}

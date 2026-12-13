@@ -2,9 +2,13 @@
 #include "CEmoteWheel.h"
 #include "UI/CModMenu.h"
 #include "CKamehameha.h"
+#include "CGenkidama.h"
+#include "CFlight.h"
 #include "FxManager_c.h"
 
 bool CEmoteWheel::ms_bOpen = false;
+int CEmoteWheel::ms_nMode = 0;
+CPed* CEmoteWheel::ms_pTarget = nullptr;
 int CEmoteWheel::ms_nSelected = -1;
 int CEmoteWheel::ms_nPlaying = 0;
 unsigned int CEmoteWheel::ms_nStartedAt = 0;
@@ -250,31 +254,334 @@ static std::vector<PendingRemote> s_pendingRemote;
 static int s_pendingLocal = -1;
 static unsigned int s_pendingLocalSince = 0;
 
+// ------------------------------------------------------------------------------------------ interactions
+//
+// Two-person animations of the game. The one who starts it walks up to the target (placed `distance` in
+// front of it, facing it); the target turns to him (or its back to him, for the slap on the bottom).
+
+struct Interaction
+{
+    const char* label;
+    const char* myBlock;
+    const char* myAnim;
+    const char* targetBlock;
+    const char* targetAnim;
+    float distance;
+    bool targetBackToMe;
+    unsigned int targetDelay;  // ms: the target reacts when the hit lands
+    bool annoys;               // a ped of the city may answer it (run away or fight)
+};
+static const Interaction s_interactions[] = {
+    {"Darse la mano", "GANGS", "hndshkfa", "GANGS", "hndshkfa", 1.0f, false, 0, false},
+    {"Saludo de pandilla", "GANGS", "hndshkca", "GANGS", "hndshkcb", 1.0f, false, 0, false},
+    {"Abrazo", "SWEET", "plyr_hndshldr_01", "SWEET", "sweet_hndshldr_01", 1.0f, false, 0, false},
+    {"Besar", "KISSING", "Playa_Kiss_02", "KISSING", "Grlfrd_Kiss_02", 0.9f, false, 0, false},
+    {"Regalo", "KISSING", "gift_give", "KISSING", "gift_get", 1.0f, false, 0, false},
+    {"Hacer un trato", "DEALER", "DRUGS_BUY", "DEALER", "DEALER_DEAL", 1.0f, false, 0, false},
+    {"Cachetada", "MISC", "bitchslap", "PED", "HIT_L", 0.8f, false, 350, true},
+    {"Nalgada", "SWEET", "sweet_ass_slap", "SWEET", "ho_ass_slapped", 0.7f, true, 0, true},
+};
+static constexpr int INTERACT_COUNT = sizeof(s_interactions) / sizeof(s_interactions[0]);
+static const float INTERACT_RANGE = 2.5f;
+
+// an animation waiting for its block / its moment
+struct PendingAnim
+{
+    CPed* ped;
+    const char* block;
+    const char* anim;
+    unsigned int startAt;
+    unsigned int since;
+};
+static std::vector<PendingAnim> s_pendingAnims;
+
+// a ped of the city that was slapped: it answers once the animation is over
+struct PendingReaction
+{
+    CPed* ped;
+    CPed* by;
+    unsigned int at;
+};
+static std::vector<PendingReaction> s_reactions;
+static unsigned int s_lastInteract = 0;
+
+static void Turn(CPed* ped, float heading)
+{
+    if (!CPoolGuard::IsPedAlive(ped))
+        return;
+    ped->m_fCurrentRotation = ped->m_fAimingRotation = heading;
+    ped->SetHeading(heading);
+}
+
+static void QueueAnim(CPed* ped, const char* block, const char* anim, unsigned int delay)
+{
+    if (!CPoolGuard::IsPedAlive(ped))
+        return;
+    for (auto it = s_pendingAnims.begin(); it != s_pendingAnims.end();)
+        it = it->ped == ped ? s_pendingAnims.erase(it) : it + 1;
+    s_pendingAnims.push_back({ped, block, anim, GetTickCount() + delay, GetTickCount()});
+}
+
+static void UpdatePendingAnims()
+{
+    unsigned int now = GetTickCount();
+    for (auto it = s_pendingAnims.begin(); it != s_pendingAnims.end();)
+    {
+        if (!CPoolGuard::IsPedAlive(it->ped) || it->ped->m_nPedFlags.bInVehicle || now - it->since > 4000)
+        {
+            it = s_pendingAnims.erase(it);
+            continue;
+        }
+        if (LoadBlock(it->block) && (int)(now - it->startAt) >= 0)
+        {
+            Command<Commands::TASK_PLAY_ANIM_NON_INTERRUPTABLE>(CPools::GetPedRef(it->ped), it->anim, it->block, 4.0f, 0, 0, 0, 0, -1);
+            it = s_pendingAnims.erase(it);
+            continue;
+        }
+        ++it;
+    }
+}
+
+// the ped of the city is mine to drive: not synced, or synced by this PC
+static bool PedIsMine(CPed* ped)
+{
+    if (ped->IsPlayer() || CNetworkPlayerManager::GetPlayer(ped))
+        return false;
+    CNetworkPed* networkPed = CNetworkPedManager::GetPed(ped);
+    return !networkPed || networkPed->m_bSyncing;
+}
+
+static void UpdateReactions()
+{
+    unsigned int now = GetTickCount();
+    for (auto it = s_reactions.begin(); it != s_reactions.end();)
+    {
+        if (!CPoolGuard::IsPedAlive(it->ped) || !CPoolGuard::IsPedAlive(it->by))
+        {
+            it = s_reactions.erase(it);
+            continue;
+        }
+        if ((int)(now - it->at) < 0)
+        {
+            ++it;
+            continue;
+        }
+        if (PedIsMine(it->ped) && !it->ped->m_nPedFlags.bInVehicle)
+        {
+            int ref = CPools::GetPedRef(it->ped), by = CPools::GetPedRef(it->by);
+            if (rand() % 2)
+                Command<Commands::TASK_KILL_CHAR_ON_FOOT>(ref, by);  // that was one too many
+            else
+                Command<Commands::TASK_SMART_FLEE_CHAR>(ref, by, 60.0f, 8000);
+        }
+        it = s_reactions.erase(it);
+    }
+}
+
+// what every PC does for one interaction: `me` stands already in front of `target`
+static void PlayInteraction(int index, CPed* me, CPed* target, float myHeading)
+{
+    if (index < 0 || index >= INTERACT_COUNT)
+        return;
+    const Interaction& in = s_interactions[index];
+    if (CPoolGuard::IsPedAlive(me))
+    {
+        Turn(me, myHeading);
+        QueueAnim(me, in.myBlock, in.myAnim, 0);
+    }
+    if (CPoolGuard::IsPedAlive(target) && !target->m_nPedFlags.bInVehicle)
+    {
+        float h = in.targetBackToMe ? myHeading : myHeading + 3.14159265f;
+        if (h > 3.14159265f)
+            h -= 6.2831853f;
+        Turn(target, h);
+        QueueAnim(target, in.targetBlock, in.targetAnim, in.targetDelay);
+        if (in.annoys && !target->IsPlayer() && !CNetworkPlayerManager::GetPlayer(target))
+            s_reactions.push_back({target, me, GetTickCount() + in.targetDelay + 1500});
+    }
+}
+
+// the closest ped on foot within reach
+static CPed* FindTarget(CPlayerPed* me)
+{
+    CPed* best = nullptr;
+    float bestD = INTERACT_RANGE;
+    CVector pos = me->GetPosition();
+    for (int i = 0; i < CPools::ms_pPedPool->m_nSize; i++)
+    {
+        CPed* ped = CPools::ms_pPedPool->GetAt(i);
+        if (!ped || ped == me || ped->m_fHealth <= 0.0f || ped->m_nPedFlags.bInVehicle || !ped->m_pRwObject)
+            continue;
+        float d = (ped->GetPosition() - pos).Magnitude();
+        if (d < bestD)
+        {
+            bestD = d;
+            best = ped;
+        }
+    }
+    return best;
+}
+
+static std::string TargetName(CPed* ped)
+{
+    if (CNetworkPlayer* player = CNetworkPlayerManager::GetPlayer(ped))
+        return player->GetName();
+    return "Peaton";
+}
+
+static void StartInteraction(CPlayerPed* me, CPed* target, int index)
+{
+    if (!CPoolGuard::IsPedAlive(target) || target->m_nPedFlags.bInVehicle || index < 0 || index >= INTERACT_COUNT)
+        return;
+    CVector t = target->GetPosition(), p = me->GetPosition();
+    if ((t - p).Magnitude() > INTERACT_RANGE + 1.5f)
+        return;  // it walked away while the wheel was open
+    const Interaction& in = s_interactions[index];
+
+    // stand `distance` in front of it, on my side of it, facing it
+    CVector dir = p - t;
+    dir.z = 0.0f;
+    if (dir.Magnitude() < 0.1f)
+        dir = CVector(-sinf(target->m_fCurrentRotation), cosf(target->m_fCurrentRotation), 0.0f);
+    dir.Normalise();
+    if (in.targetBackToMe)
+    {
+        // behind it: the slap on the bottom needs its back
+        dir = CVector(sinf(target->m_fCurrentRotation), -cosf(target->m_fCurrentRotation), 0.0f);
+    }
+    CVector place(t.x + dir.x * in.distance, t.y + dir.y * in.distance, p.z);
+    CVector look = t - place;
+    float heading = atan2f(-look.x, look.y);
+    me->SetPosn(place);
+    me->m_vecMoveSpeed = CVector(0.0f, 0.0f, 0.0f);
+    PlayInteraction(index, me, target, heading);
+    s_lastInteract = GetTickCount();
+
+    if (!CNetwork::m_bConnected)
+        return;
+    Packets::Skin::PlayerInteract packet{};
+    packet.interaction = (uint8_t)index;
+    packet.x = place.x;
+    packet.y = place.y;
+    packet.z = place.z;
+    packet.heading = heading;
+    if (CNetworkPlayer* player = CNetworkPlayerManager::GetPlayer(target))
+    {
+        packet.targetKind = 0;
+        packet.targetPlayer = player->m_playerId;
+    }
+    else if (CNetworkPed* networkPed = CNetworkPedManager::GetPed(target))
+    {
+        packet.targetKind = 1;
+        packet.targetPed = networkPed->m_pedId;
+    }
+    else
+        packet.targetKind = 2;
+    GetPacketFactory().Send(packet);
+}
+
+void CEmoteWheel::OnInteractPacket(Packets::Skin::PlayerInteract* packet)
+{
+    CNetworkPlayer* sender = CNetworkPlayerManager::GetPlayer(packet->senderPlayerid);
+    if (!sender || !sender->m_pPed || packet->interaction >= INTERACT_COUNT)
+        return;
+    CPed* target = nullptr;
+    if (packet->targetKind == 0)
+    {
+        if (packet->targetPlayer == CNetworkPlayerManager::m_localPlayerId)
+        {
+            // it is me: only if I am free to (on foot, alive, not in the middle of a power)
+            CPlayerPed* me = FindPlayerPed(0);
+            if (me && me->m_fHealth > 0.0f && !me->m_nPedFlags.bInVehicle && !CKamehameha::IsLocalActive() &&
+                !CGenkidama::IsLocalActive() && !CFlight::IsFlying())
+            {
+                if (ms_nPlaying)
+                {
+                    StopOn(me);
+                    ms_nPlaying = 0;
+                    Send(0);
+                }
+                target = me;
+            }
+        }
+        else if (CNetworkPlayer* player = CNetworkPlayerManager::GetPlayer(packet->targetPlayer))
+            target = player->m_pPed;
+    }
+    else if (packet->targetKind == 1)
+    {
+        if (CNetworkPed* networkPed = CNetworkPedManager::GetPed(packet->targetPed))
+            target = networkPed->m_pPed;
+    }
+    PlayInteraction(packet->interaction, sender->m_pPed, target, packet->heading);
+}
+
 void CEmoteWheel::Process()
 {
     CPlayerPed* me = FindPlayerPed(0);
     if (!me)
         return;
 
-    bool b = CPad::NewKeyState.standardKeys['B'] != 0 || CPad::NewKeyState.standardKeys['b'] != 0;
+    bool bKey = CPad::NewKeyState.standardKeys['B'] != 0 || CPad::NewKeyState.standardKeys['b'] != 0;
+    bool jKey = CPad::NewKeyState.standardKeys['J'] != 0 || CPad::NewKeyState.standardKeys['j'] != 0;
+    static bool jWas = false;
+    bool jPressed = jKey && !jWas;
+    jWas = jKey;
     bool canUse = !me->m_nPedFlags.bInVehicle && me->m_fHealth > 0.0f && !CChat::m_bInputActive &&
-                  !FrontEndMenuManager.m_bMenuActive && !CModMenu::IsOpen() && !CKamehameha::IsLocalActive();
+                  !FrontEndMenuManager.m_bMenuActive && !CModMenu::IsOpen() && !CKamehameha::IsLocalActive() &&
+                  !CGenkidama::IsLocalActive();
+    bool held = ms_nMode == 1 ? jKey : bKey;
 
-    if (!ms_bOpen && b && canUse)
+    if (!ms_bOpen && bKey && canUse)
     {
         ms_bOpen = true;
+        ms_nMode = 0;
         ms_nSelected = -1;
         ms_fMouseX = ms_fMouseY = 0.0f;
     }
-    else if (ms_bOpen && (!b || !canUse))
+    else if (!ms_bOpen && jPressed && canUse && !CFlight::IsFlying())
+    {
+        ms_pTarget = FindTarget(me);
+        if (!ms_pTarget)
+            CHud::SetHelpMessage("No hay nadie cerca para interactuar", true, false, false);
+        else if (GetTickCount() - s_lastInteract < 1500)
+            ms_pTarget = nullptr;
+        else
+        {
+            ms_bOpen = true;
+            ms_nMode = 1;
+            ms_nSelected = -1;
+            ms_fMouseX = ms_fMouseY = 0.0f;
+        }
+    }
+    else if (ms_bOpen && (!held || !canUse))
     {
         ms_bOpen = false;
         if (canUse && ms_nSelected >= 0)
         {
-            s_pendingLocal = ms_nSelected;
-            s_pendingLocalSince = GetTickCount();
+            if (ms_nMode == 0)
+            {
+                s_pendingLocal = ms_nSelected;
+                s_pendingLocalSince = GetTickCount();
+            }
+            else
+            {
+                if (ms_nPlaying)
+                {
+                    StopOn(me);
+                    ms_nPlaying = 0;
+                    Send(0);
+                }
+                StartInteraction(me, ms_pTarget, ms_nSelected);
+            }
         }
+        ms_pTarget = nullptr;
     }
+    if (ms_bOpen && ms_nMode == 1 && (!CPoolGuard::IsPedAlive(ms_pTarget) || ms_pTarget->m_nPedFlags.bInVehicle))
+    {
+        ms_bOpen = false;  // the target is gone
+        ms_pTarget = nullptr;
+    }
+    int count = ms_nMode == 1 ? INTERACT_COUNT : COUNT;
 
     if (ms_bOpen)
     {
@@ -285,7 +592,7 @@ void CEmoteWheel::Process()
             float angle = atan2f(ms_fMouseX, ms_fMouseY);  // 0 = up (mouse y grows upwards), clockwise
             if (angle < 0)
                 angle += 6.2831853f;
-            ms_nSelected = (int)((angle + 3.14159265f / COUNT) / (6.2831853f / COUNT)) % COUNT;
+            ms_nSelected = (int)((angle + 3.14159265f / count) / (6.2831853f / count)) % count;
             if (len > 120.0f)  // keep the "stick" inside a ring
             {
                 ms_fMouseX *= 120.0f / len;
@@ -326,6 +633,8 @@ void CEmoteWheel::Process()
 
     UpdateProps();
     UpdateDances();
+    UpdatePendingAnims();
+    UpdateReactions();
 
     for (auto it = s_pendingRemote.begin(); it != s_pendingRemote.end();)
     {
@@ -365,6 +674,8 @@ void CEmoteWheel::Draw()
     if (!ms_bOpen || !FrontEndMenuManager.m_bPrefsShowHud)
         return;
 
+    const int COUNT = ms_nMode == 1 ? INTERACT_COUNT : ::COUNT;
+    auto label = [](int i) { return ms_nMode == 1 ? s_interactions[i].label : s_emotes[i].label; };
     float cx = SCREEN_WIDTH * 0.5f, cy = SCREEN_HEIGHT * 0.5f;
     float rOut = CUtil::HUD_Y(150.0f), rIn = CUtil::HUD_Y(55.0f);
     const float step = 6.2831853f / COUNT;
@@ -403,14 +714,15 @@ void CEmoteWheel::Draw()
         bool sel = i == ms_nSelected;
         CFont::SetScale(CUtil::HUD_X(sel ? 0.36f : 0.3f), CUtil::HUD_Y(sel ? 0.8f : 0.68f));
         CFont::SetColor(sel ? CRGBA(255, 255, 255, 255) : CRGBA(200, 200, 200, 255));
-        CFont::PrintString(cx + sinf(a) * r, cy - cosf(a) * r - CUtil::HUD_Y(6.0f), s_emotes[i].label);
+        CFont::PrintString(cx + sinf(a) * r, cy - cosf(a) * r - CUtil::HUD_Y(6.0f), label(i));
     }
 
     // centre: title and pointer
     CFont::SetFontStyle(2);
     CFont::SetScale(CUtil::HUD_X(0.32f), CUtil::HUD_Y(0.75f));
     CFont::SetColor(CRGBA(255, 255, 255, 255));
-    CFont::PrintString(cx, cy - CUtil::HUD_Y(9.0f), ms_nSelected >= 0 ? s_emotes[ms_nSelected].label : "EMOTES");
+    std::string title = ms_nMode == 1 ? TargetName(ms_pTarget) : "EMOTES";
+    CFont::PrintString(cx, cy - CUtil::HUD_Y(9.0f), ms_nSelected >= 0 ? label(ms_nSelected) : title.c_str());
     float px = cx + ms_fMouseX / 120.0f * rIn * 0.8f, py = cy - ms_fMouseY / 120.0f * rIn * 0.8f;
     float d = CUtil::HUD_Y(3.0f);
     CSprite2d::DrawRect(CRect(px - d, py - d, px + d, py + d), CRGBA(255, 220, 90, 255));
