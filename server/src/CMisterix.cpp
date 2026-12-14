@@ -40,10 +40,10 @@ struct Bucket
     uint32_t last = 0;
 };
 static std::map<CNetworkPlayer*, Bucket> s_buckets;
-static const float BUCKET_MAX = 3000.0f;
-static const float BUCKET_PER_SECOND = 700.0f;
+static const float BUCKET_MAX = 1000.0f;
+static const float BUCKET_PER_SECOND = 250.0f;
 static const float HIT_MAX = 3000.0f;
-static const float GENKIDAMA_SHARE = 0.4f;       // of the whole life
+static const float GENKIDAMA_SHARE = 0.25f;      // of the whole life
 static const float EXTRA_LIFE_PER_PLAYER = 0.35f;  // 2 players: x1.35, 6 players: x2.75
 static const uint32_t BOSS_EVERY_MS = 2000;
 static const uint32_t BOSS_DEAD_MS = 8000;       // a dead boss is repeated this long, then forgotten

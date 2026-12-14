@@ -401,3 +401,6 @@ Direcciones = gta_sa.exe 1.0 US (HOODLUM, MD5 170b3a9108687b26da2d8901c6948a18).
   y sin proofs -> se podia matar).
 - Musica: suena si el servidor tiene algun jefe vivo (para todos, sin distancia).
 - Barra de vida del jefe mas cercano (<150 m) arriba al centro: CMisterix::Draw.
+- Ajuste tras prueba ("los matamos muy rapido"): estrella radio 3.0 -> 1.0 y 60 por golpe al jefe; melee x1.5
+  max 80; balas x0.5 max 60; explosiones max 500; Kamehameha 200/350; servidor: cubo 1000 + 250/s por
+  jugador; Genkidama 25%.

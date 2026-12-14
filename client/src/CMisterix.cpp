@@ -392,7 +392,7 @@ struct Boss
 std::map<uint64_t, Boss> s_bosses;  // online: by packed ped id
 std::map<int, Boss> s_soloBosses;   // offline: by ped handle
 
-const float GENKIDAMA_SHARE = 0.4f;  // (offline; the server has its own)
+const float GENKIDAMA_SHARE = 0.25f;  // (offline; the server has its own)
 
 Boss* BossOf(CPed* ped)
 {
@@ -421,14 +421,16 @@ float ShapeDamage(int weapon, float raw)
 {
     if (!(raw > 0.0f))
         return 0.0f;
-    if (weapon >= 0 && weapon <= 15)  // fists, bat, katana, chainsaw... and the star (999): a strong blow
-        return std::min(std::max(raw * 3.0f, 20.0f), 250.0f);
-    if ((weapon >= 22 && weapon <= 34) || weapon == 38)  // guns: what the bullet does
-        return std::min(std::max(raw, 5.0f), 200.0f);
+    if (weapon == 1 || (weapon == 8 && raw > 500.0f))  // the star (and the katana, same combo: 999)
+        return 60.0f;
+    if (weapon >= 0 && weapon <= 15)  // fists, bat, chainsaw...
+        return std::min(std::max(raw * 1.5f, 10.0f), 80.0f);
+    if ((weapon >= 22 && weapon <= 34) || weapon == 38)  // guns: half of what the bullet does
+        return std::min(std::max(raw * 0.5f, 3.0f), 60.0f);
     if (weapon == 37 || weapon == 18)  // fire
         return std::min(raw, 60.0f);
     if (weapon == 16 || weapon == 35 || weapon == 36 || weapon == 39 || weapon == 51)  // explosions
-        return std::min(raw, 1500.0f);
+        return std::min(raw, 500.0f);
     return std::min(raw, 400.0f);  // run over, and the rest
 }
 
