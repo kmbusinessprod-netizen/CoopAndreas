@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 #include <set>
 #include "network/packets/misterix.h"
 
@@ -17,6 +18,7 @@ private:
     static void SendTable(CNetworkPlayer* onlyTo = nullptr);
     static void LoadProgress();
     static void SaveProgress();
+    static void UpdateBosses(uint32_t now);
 
     static uint32_t ms_nDiscovered;  // the group's progress (misterix.txt)
     static std::set<uint64_t> ms_mythPeds;  // packed pedids of the monsters

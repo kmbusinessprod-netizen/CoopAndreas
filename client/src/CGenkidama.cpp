@@ -3,6 +3,7 @@
 #include "CFlight.h"
 #include "CKamehameha.h"
 #include "CSoundFile.h"
+#include "CMisterix.h"
 #include "CCoronas.h"
 #include "UI/CPrompt.h"
 #include <set>
@@ -328,6 +329,9 @@ void ProcessWave(Blast& blast, float radius)
         blast.hit.insert(ped);
         if (ped->m_nPedFlags.bInVehicle)
             continue;  // the car takes the hit
+        // a Misterix boss stays where it is: the caster's genkidama takes a big share of its shared life
+        if (CMisterix::OnGenkidama(ped, blast.mine && d < R_PEDS_DIE))
+            continue;
         LaunchPed(ped, blast.pos, d, 0.9f);
         if (d < R_PEDS_DIE)
             ped->m_fHealth = 0.0f;

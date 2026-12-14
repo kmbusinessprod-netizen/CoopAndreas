@@ -5,6 +5,7 @@
 #include <CModelInfo.h>
 #include <CRadar.h>
 #include <CGame.h>
+#include <map>
 #include <set>
 
 // Everything below follows data\script\main.scm of "Misterix Mod (Repack 2021)" instruction by
@@ -346,6 +347,102 @@ void Release(std::initializer_list<int> ids)
             Command<Commands::MARK_MODEL_AS_NO_LONGER_NEEDED>(id);
 }
 
+// ------------------------------------------------------------------------------------------ bosses
+//
+// A monster to kill has ONE life for the whole server (misterix.h, BOSS). Nobody's game decides it: on
+// every PC the ped itself cannot be hurt (the hooks below swallow the damage, whatever its proofs are and
+// whoever syncs it), each PC reports the damage of its own player, the server takes it from the shared
+// life and tells everybody; at 0 the PC that syncs the ped kills it. Offline this PC is its own server.
+
+// the shared life of each monster, in points of weapon damage (an M4 bullet is 30, see ShapeDamage)
+int BossLife(int model)
+{
+    switch (model)
+    {
+    case 265: return 24000;  // Piggsy
+    case 144: return 24000;  // Leatherface
+    case 166: return 24000;  // Jason
+    case 266: return 14000;  // Bigfoot
+    case 33: return 5000;    // the cowboy
+    case 252: return 4000;   // Nemesis
+    case 165: return 3000;   // the lizard
+    case 145: return 2500;   // the demons
+    case 179: return 2000;   // Samara
+    case 214: return 1500;   // the yeti
+    case 146: return 800;    // the aliens
+    default: return 0;
+    }
+}
+
+struct Boss
+{
+    pedid_t ped{};     // online
+    int handle = -1;   // offline: the ped itself
+    int myth = -1;
+    float hp = 0.0f, maxHp = 0.0f;
+    unsigned int seen = 0;      // (GetTickCount) the server's last word about it
+    bool dead = false;          // the shared life ran out
+    bool toldDied = false;
+    unsigned int lastKill = 0;
+    int kills = 0;
+    unsigned int lastMelee = 0;
+    float pending = 0.0f;       // my damage, not sent yet
+    bool pendingGenkidama = false;
+};
+std::map<uint64_t, Boss> s_bosses;  // online: by packed ped id
+std::map<int, Boss> s_soloBosses;   // offline: by ped handle
+
+const float GENKIDAMA_SHARE = 0.4f;  // (offline; the server has its own)
+
+Boss* BossOf(CPed* ped)
+{
+    if (!ped || (s_bosses.empty() && s_soloBosses.empty()))
+        return nullptr;
+    if (!s_bosses.empty())
+    {
+        if (CNetworkPed* networkPed = CNetworkPedManager::GetPed(ped))
+        {
+            auto it = s_bosses.find(networkPed->m_pedId.packed());
+            if (it != s_bosses.end())
+                return &it->second;
+        }
+    }
+    if (!s_soloBosses.empty())
+    {
+        auto it = s_soloBosses.find(CPools::GetPedRef(ped));
+        if (it != s_soloBosses.end())
+            return &it->second;
+    }
+    return nullptr;
+}
+
+// what a hit is worth against the shared life
+float ShapeDamage(int weapon, float raw)
+{
+    if (!(raw > 0.0f))
+        return 0.0f;
+    if (weapon >= 0 && weapon <= 15)  // fists, bat, katana, chainsaw... and the star (999): a strong blow
+        return std::min(std::max(raw * 3.0f, 20.0f), 250.0f);
+    if ((weapon >= 22 && weapon <= 34) || weapon == 38)  // guns: what the bullet does
+        return std::min(std::max(raw, 5.0f), 200.0f);
+    if (weapon == 37 || weapon == 18)  // fire
+        return std::min(raw, 60.0f);
+    if (weapon == 16 || weapon == 35 || weapon == 36 || weapon == 39 || weapon == 51)  // explosions
+        return std::min(raw, 1500.0f);
+    return std::min(raw, 400.0f);  // run over, and the rest
+}
+
+// my player did it (on foot, or driving the car that hit)
+bool IsMine(CEntity* damager)
+{
+    CPlayerPed* me = FindPlayerPed(0);
+    if (!damager || !me)
+        return false;
+    if (damager == me)
+        return true;
+    return damager->m_nType == ENTITY_TYPE_VEHICLE && ((CVehicle*)damager)->m_pDriver == me;
+}
+
 int CreateChar(Run& r, int pedType, int model, float x, float y, float z)
 {
     if (!ModelExists(model) || !CPoolGuard::EnsureFreePedSlot())
@@ -355,17 +452,34 @@ int CreateChar(Run& r, int pedType, int model, float x, float y, float z)
     if (!Ped(handle))
         return -1;
     r.peds.push_back(handle);
-    if (CNetworkPed* networkPed = CNetworkPedManager::GetPed(Ped(handle)))
+    int life = BossLife(model);
+    Boss boss;
+    boss.handle = handle;
+    boss.myth = (int)(&r - s_runs);
+    boss.hp = boss.maxHp = (float)life;
+    boss.seen = GetTickCount();
+    CNetworkPed* networkPed = CNetworkPedManager::GetPed(Ped(handle));
+    if (networkPed && CNetwork::m_bConnected)
     {
         s_mythPeds.insert(networkPed->m_pedId.packed());
-        if (CNetwork::m_bConnected)
+        if (life)
         {
-            P p{};
-            p.kind = P::PED;
-            p.myth = (uint8_t)(&r - s_runs);
-            p.ped = networkPed->m_pedId;
-            GetPacketFactory().Send(p);
+            boss.ped = networkPed->m_pedId;
+            s_bosses[networkPed->m_pedId.packed()] = boss;  // (until the server answers with the real life)
         }
+        P p{};
+        p.kind = P::PED;
+        p.myth = (uint8_t)(&r - s_runs);
+        p.ped = networkPed->m_pedId;
+        p.amount = (float)life;
+        GetPacketFactory().Send(p);
+    }
+    else
+    {
+        if (networkPed)
+            s_mythPeds.insert(networkPed->m_pedId.packed());
+        if (life)
+            s_soloBosses[handle] = boss;
     }
     return handle;
 }
@@ -1333,34 +1447,11 @@ struct Adopted
 };
 std::vector<Adopted> s_adopted;
 
-// the monsters and how much life the script gives them (data\script\main.scm of the mod)
-int BossHealth(int model)
-{
-    switch (model)
-    {
-    case 265: return 10000;  // Piggsy
-    case 266: return 5000;   // Bigfoot
-    case 144: return 10000;  // Leatherface
-    case 166: return 10000;  // Jason
-    case 252: return 500;    // Nemesis
-    case 33: return 800;     // the cowboy
-    case 145: return 600;    // the demons
-    case 165: return 500;    // the lizard
-    case 179: return 300;    // Samara
-    case 214: return 200;    // the yeti
-    case 146: return 200;    // the aliens
-    default: return 0;
-    }
-}
-
-bool s_applyingRelay = false;  // (a relayed hit is multiplied once, by hand)
-
 // the music of the hunt
 unsigned int s_music = 0;
 float s_musicVolume = 0.0f;
 unsigned int s_musicLastNear = 0;
 const float MUSIC_VOLUME = 0.3f;       // in the background (times the game's sound effects volume)
-const float MUSIC_RANGE = 250.0f;      // a monster to kill this close
 const unsigned int MUSIC_GRACE = 2000; // no monster around for this long: fade out
 
 bool InMyRuns(int handle)
@@ -1429,24 +1520,151 @@ void UpdateAdopted(unsigned int now)
     }
 }
 
-// a monster to kill (alive, one of the myths) close to me
-bool BossNearby(CPlayerPed* me)
+// the boss fights: my damage goes out, a dead boss is killed by the PC that drives its ped
+void TendBoss(Boss& b, CPed* ped, bool iDrive, unsigned int tick)
 {
-    CVector pos = me->GetPosition();
-    for (int i = 0; i < CPools::ms_pPedPool->m_nSize; i++)
+    if (!ped || !iDrive)
+        return;
+    int ref = CPools::GetPedRef(ped);
+    if (!b.dead)
     {
-        CPed* ped = CPools::ms_pPedPool->GetAt(i);
-        if (!ped || ped->m_fHealth <= 0.0f || !BossHealth(ped->m_nModelIndex) || ped->IsPlayer())
-            continue;
-        if (!IsMythPed(ped) && !InMyRuns(CPools::GetPedRef(ped)))
-            continue;  // (a pedestrian that shares the model)
-        if ((ped->GetPosition() - pos).Magnitude() < MUSIC_RANGE)
-            return true;
+        if (ped->m_fHealth <= 0.0f)
+        {
+            // it died here some other way: over for everybody
+            if (!b.toldDied)
+            {
+                b.toldDied = true;
+                if (b.ped.valid() && CNetwork::m_bConnected)
+                {
+                    P p{};
+                    p.kind = P::PED_HIT;
+                    p.ped = b.ped;
+                    p.value = P::DIED;
+                    GetPacketFactory().Send(p);
+                }
+                else
+                    b.dead = true;
+            }
+        }
+        else if (ped->m_fHealth < 500.0f)
+        {
+            // (the ped sync carries at most 255 of health: a monster taken over arrives with that)
+            ped->m_fMaxHealth = std::max(ped->m_fMaxHealth, 1000.0f);
+            ped->m_fHealth = 1000.0f;
+        }
+        return;
     }
+    if (ped->m_fHealth <= 0.0f || Command<Commands::IS_CHAR_DEAD>(ref) || tick - b.lastKill < 400)
+        return;
+    b.lastKill = tick;
+    ped->m_nPhysicalFlags.bBulletProof = false;
+    ped->m_nPhysicalFlags.bFireProof = false;
+    ped->m_nPhysicalFlags.bExplosionProof = false;
+    ped->m_nPhysicalFlags.bCollisionProof = false;
+    ped->m_nPhysicalFlags.bMeleeProof = false;
+    if (b.kills++ == 0)
+        Command<Commands::SET_CHAR_HEALTH>(ref, 0);
+    else
+    {
+        ped->m_fHealth = 0.0f;
+        Command<Commands::TASK_DIE>(ref);
+    }
+}
+
+void FlushBoss(Boss& b, bool online)
+{
+    if (b.dead)
+    {
+        b.pending = 0.0f;
+        b.pendingGenkidama = false;
+        return;
+    }
+    if (online)
+    {
+        if (b.pendingGenkidama)
+        {
+            P p{};
+            p.kind = P::PED_HIT;
+            p.ped = b.ped;
+            p.value = P::GENKIDAMA;
+            GetPacketFactory().Send(p);
+        }
+        if (b.pending > 0.0f)
+        {
+            P p{};
+            p.kind = P::PED_HIT;
+            p.ped = b.ped;
+            p.amount = b.pending;
+            GetPacketFactory().Send(p);
+        }
+    }
+    else
+    {
+        if (b.pendingGenkidama)
+            b.hp -= b.maxHp * GENKIDAMA_SHARE;
+        b.hp -= b.pending;
+        if (b.hp <= 0.0f)
+        {
+            b.hp = 0.0f;
+            b.dead = true;
+        }
+    }
+    b.pending = 0.0f;
+    b.pendingGenkidama = false;
+}
+
+void UpdateBosses()
+{
+    static unsigned int lastRun = 0;
+    unsigned int tick = GetTickCount();
+    if (tick - lastRun < 100)
+        return;
+    bool hitch = lastRun != 0 && tick - lastRun > 1000;  // the game was paused: nobody is late
+    lastRun = tick;
+
+    for (auto it = s_bosses.begin(); it != s_bosses.end();)
+    {
+        Boss& b = it->second;
+        if (hitch)
+            b.seen = tick;
+        if (!CNetwork::m_bConnected || tick - b.seen > 7000)
+        {
+            it = s_bosses.erase(it);  // the server forgot it (or we left)
+            continue;
+        }
+        FlushBoss(b, true);
+        CNetworkPed* networkPed = CNetworkPedManager::GetPed(b.ped);
+        TendBoss(b, networkPed ? networkPed->m_pPed : nullptr, networkPed && networkPed->m_bSyncing, tick);
+        ++it;
+    }
+    for (auto it = s_soloBosses.begin(); it != s_soloBosses.end();)
+    {
+        Boss& b = it->second;
+        CPed* ped = Ped(it->first);
+        if (!ped || (b.dead && ped->m_fHealth <= 0.0f))
+        {
+            it = s_soloBosses.erase(it);
+            continue;
+        }
+        FlushBoss(b, false);
+        TendBoss(b, ped, true, tick);
+        ++it;
+    }
+}
+
+// a boss is alive somewhere on the server
+bool BossFight()
+{
+    for (auto& kv : s_bosses)
+        if (!kv.second.dead && kv.second.hp > 0.0f)
+            return true;
+    for (auto& kv : s_soloBosses)
+        if (!kv.second.dead)
+            return true;
     return false;
 }
 
-// starts with the hunt, fades in, fades out when the monster dies or the myth ends
+// for the whole server: starts when a boss appears, fades in, fades out when it dies or goes away
 void UpdateMusic(CPlayerPed* me, unsigned int now)
 {
     static unsigned int lastCheck = 0, lastFrame = 0;
@@ -1455,7 +1673,7 @@ void UpdateMusic(CPlayerPed* me, unsigned int now)
     if (now - lastCheck > 500)
     {
         lastCheck = now;
-        if (me && BossNearby(me))
+        if (BossFight())
             s_musicLastNear = now;
     }
     bool want = s_musicLastNear && now - s_musicLastNear < MUSIC_GRACE;
@@ -1489,6 +1707,8 @@ void ResetSession()
     s_cashPickup = -1;
     RemoveBlip(s_baseBlip);  // (a reconnect keeps the same game: no second base icon)
     s_mythPeds.clear();
+    s_bosses.clear();
+    s_soloBosses.clear();
     s_adopted.clear();
     ClearGuide();
     s_tableSeen = false;
@@ -1703,6 +1923,7 @@ void CMisterix::Process()
     }
 
     UpdateGuide(me, settled, now);
+    UpdateBosses();
     UpdateMusic(me, now);
 
     if (settled)
@@ -1789,19 +2010,36 @@ void CMisterix::OnPacket(Packets::Misterix::Misterix* packet)
         if (packet->ped.valid())
             s_mythPeds.insert(packet->ped.packed());
         break;
+    case P::BOSS:
+    {
+        if (!packet->ped.valid())
+            break;
+        Boss& b = s_bosses[packet->ped.packed()];
+        b.ped = packet->ped;
+        b.myth = packet->myth;
+        b.maxHp = (float)packet->target;
+        b.hp = packet->amount;
+        b.seen = GetTickCount();
+        if (!(b.hp > 0.0f))
+            b.dead = true;
+        s_mythPeds.insert(packet->ped.packed());
+        break;
+    }
+    case P::BOSS_GONE:
+        if (packet->ped.valid())
+            s_bosses.erase(packet->ped.packed());
+        break;
     case P::PED_HIT:
     {
-        // a player's melee hit on a ped I drive
+        // a player's melee hit on a ped I drive (not a boss: those have their life on the server)
         CNetworkPed* networkPed = packet->ped.valid() ? CNetworkPedManager::GetPed(packet->ped) : nullptr;
         CPed* ped = networkPed ? networkPed->m_pPed : nullptr;
         if (!networkPed || !networkPed->m_bSyncing || !CPoolGuard::IsPedAlive(ped) || ped->m_fHealth <= 0.0f)
             break;
-        if (ped->m_nPhysicalFlags.bMeleeProof || !(packet->amount > 0.0f))
+        if (ped->m_nPhysicalFlags.bMeleeProof || !(packet->amount > 0.0f) || BossOf(ped))
             break;
-        float damage = std::min(packet->amount, 5000.0f) * BossMultiplier(ped);
-        s_applyingRelay = true;
+        float damage = std::min(packet->amount, 5000.0f);
         Command<Commands::DAMAGE_CHAR>(CPools::GetPedRef(ped), std::max(1, (int)damage), 0);
-        s_applyingRelay = false;
         break;
     }
     case P::HIT:
@@ -1889,15 +2127,120 @@ std::string CMisterix::BestiaryHint(int i)
     return "Explora la base Chuckup de Las Venturas...";
 }
 
-float CMisterix::BossMultiplier(CPed* ped)
+bool CMisterix::IsBoss(CPed* ped)
 {
-    if (!ped || s_applyingRelay)
-        return 1.0f;
-    int hp = BossHealth(ped->m_nModelIndex);
-    if (!hp || ped->IsPlayer() || (!IsMythPed(ped) && !InMyRuns(CPools::GetPedRef(ped))))
-        return 1.0f;
-    // like a boss: about 1200 points of "real" life for the big ones, a bit stronger weapons for the rest
-    return std::max(1.5f, hp / 1200.0f);
+    Boss* b = BossOf(ped);
+    return b && !b->dead;
+}
+
+bool CMisterix::OnDamageEvent(CPed* victim, CEntity* damager, int weaponType, float damage)
+{
+    Boss* b = BossOf(victim);
+    if (!b || b->dead)
+        return false;
+    if (IsMine(damager))
+    {
+        bool melee = weaponType >= 0 && weaponType <= 15;
+        unsigned int tick = GetTickCount();
+        // (one swing can report the same hit more than once)
+        if (!melee || tick - b->lastMelee >= 150)
+        {
+            if (melee)
+                b->lastMelee = tick;
+            b->pending += ShapeDamage(weaponType, damage);
+        }
+    }
+    return true;
+}
+
+bool CMisterix::OnDamageComputed(CPed* victim, CEntity* damager, int weaponType, float damage)
+{
+    Boss* b = BossOf(victim);
+    if (!b || b->dead)
+        return false;
+    if (IsMine(damager))
+        b->pending += ShapeDamage(weaponType, damage);
+    return true;
+}
+
+void CMisterix::BlastDamage(const CVector& pos, float radius, float amount)
+{
+    auto each = [&](Boss& b, CPed* ped)
+    {
+        if (ped && !b.dead && (ped->GetPosition() - pos).Magnitude() <= radius)
+            b.pending += amount;
+    };
+    for (auto& kv : s_bosses)
+    {
+        CNetworkPed* networkPed = CNetworkPedManager::GetPed(kv.second.ped);
+        each(kv.second, networkPed ? networkPed->m_pPed : nullptr);
+    }
+    for (auto& kv : s_soloBosses)
+        each(kv.second, Ped(kv.first));
+}
+
+bool CMisterix::OnGenkidama(CPed* ped, bool mine)
+{
+    Boss* b = BossOf(ped);
+    if (!b)
+        return false;
+    if (mine && !b->dead)
+        b->pendingGenkidama = true;
+    return true;
+}
+
+// the shared life of the closest boss, for everybody: its name and a bar at the top of the screen
+void CMisterix::Draw()
+{
+    CPlayerPed* me = FindPlayerPed(0);
+    if (!me || !FrontEndMenuManager.m_bPrefsShowHud || (s_bosses.empty() && s_soloBosses.empty()))
+        return;
+    const Boss* best = nullptr;
+    float bestD = 150.0f;
+    CVector pos = me->GetPosition();
+    auto each = [&](const Boss& b, CPed* ped)
+    {
+        if (!ped || b.dead || !(b.maxHp > 0.0f))
+            return;
+        float d = (ped->GetPosition() - pos).Magnitude();
+        if (d < bestD)
+        {
+            bestD = d;
+            best = &b;
+        }
+    };
+    for (auto& kv : s_bosses)
+    {
+        CNetworkPed* networkPed = CNetworkPedManager::GetPed(kv.second.ped);
+        each(kv.second, networkPed ? networkPed->m_pPed : nullptr);
+    }
+    for (auto& kv : s_soloBosses)
+        each(kv.second, Ped(kv.first));
+    if (!best)
+        return;
+
+    float w = 240.0f, h = 9.0f;
+    float x = (CUtil::SCREEN_BASE_WIDTH - w) * 0.5f, y = 34.0f;
+    float fill = std::min(1.0f, std::max(0.0f, best->hp / best->maxHp));
+    CSprite2d::DrawRect(CRect(CUtil::HUD_X(x - 3.0f), CUtil::HUD_Y(y - 3.0f), CUtil::HUD_X(x + w + 3.0f), CUtil::HUD_Y(y + h + 3.0f)),
+        CRGBA(0, 0, 0, 200));
+    CSprite2d::DrawRect(CRect(CUtil::HUD_X(x), CUtil::HUD_Y(y), CUtil::HUD_X(x + w), CUtil::HUD_Y(y + h)), CRGBA(74, 12, 14, 255));
+    CSprite2d::DrawRect(CRect(CUtil::HUD_X(x), CUtil::HUD_Y(y), CUtil::HUD_X(x + w * fill), CUtil::HUD_Y(y + h)),
+        CRGBA(180, 25, 29, 255));
+    char text[96];
+    const char* name = (best->myth >= 0 && best->myth < M_COUNT) ? GUIDES[best->myth].name : "MISTERIO";
+    sprintf_s(text, "%s", name);
+    CFont::SetBackground(false, false);
+    CFont::SetProportional(true);
+    CFont::SetJustify(false);
+    CFont::SetOrientation(eFontAlignment::ALIGN_CENTER);
+    CFont::SetCentreSize(SCREEN_WIDTH);
+    CFont::SetFontStyle(2);
+    CFont::SetEdge(1);
+    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+    CFont::SetScale(CUtil::HUD_X(0.3f), CUtil::HUD_Y(0.7f));
+    CFont::SetColor(CRGBA(225, 225, 225, 255));
+    CFont::PrintString(CUtil::HUD_X(CUtil::SCREEN_BASE_WIDTH * 0.5f), CUtil::HUD_Y(y - 17.0f), text);
 }
 
 void CMisterix::RelayMeleeHit(CNetworkPed* networkPed, int weapon, float damage)

@@ -3,18 +3,8 @@
 
 bool __fastcall CEventDamage__AffectsPed_Hook(CEventDamage* This, SKIP_EDX, CPed* pPed)
 {
-    // [private build] the Misterix star (brass knuckles, weapon 1) of another player: no damage and no
-    // knock-down for me either (see PlayerHooks, IsStarHitFromPlayer). CEventDamage (0x44 bytes): +0x10
-    // m_pSourceEntity, +0x14 m_nStartTime, +0x18 m_weaponType ... +0x38 the damage response; the source is
-    // only trusted if it really is a ped of the pool.
-    if (pPed == FindPlayerPed(0))
-    {
-        CPed* source = *(CPed**)((uintptr_t)This + 0x10);
-        int weapon = *(int*)((uintptr_t)This + 0x18);
-        if (weapon == 1 && source && CPools::ms_pPedPool->IsObjectValid(source) &&
-            CNetworkPlayerManager::GetPlayer(source) != nullptr)
-            return false;
-    }
+    // (not installed: see the commented list in InjectHooks. The star of the Misterix and the bosses are
+    // handled in PlayerHooks, CWeapon__GenerateDamageEvent_Hook)
     if (CLocalPlayer::GetIsHostingEntity(pPed))
     {
         return plugin::CallMethodAndReturn<bool, 0x4B35A0>(This, pPed);

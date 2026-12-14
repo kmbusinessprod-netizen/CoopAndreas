@@ -22,9 +22,22 @@ public:
 
     static bool IsInstalled();
 
-    // damage on a monster this PC drives is multiplied by this (1 = not a monster)
-    static float BossMultiplier(CPed* ped);
-    // my melee hit on a ped another PC drives (see PlayerHooks)
+    static void Draw();  // drawingEvent: the life of the boss
+
+    // A boss (a monster to kill) has one life for the whole server; its ped cannot be hurt on any PC.
+    // PlayerHooks asks here before the game hurts a ped: true = it is a living boss, throw the damage
+    // away (if my own player did it, it is counted and sent to the server).
+    //  - OnDamageEvent: before the game even builds the damage (melee, bullets): no proof check, no flinch
+    //  - OnDamageComputed: the rest (explosions, fire, cars...), `damage` = what the weapon wanted to do
+    static bool OnDamageEvent(CPed* victim, CEntity* damager, int weaponType, float damage);
+    static bool OnDamageComputed(CPed* victim, CEntity* damager, int weaponType, float damage);
+    static bool IsBoss(CPed* ped);  // a living one
+    // my kamehameha blew up here: `amount` for the bosses within `radius`
+    static void BlastDamage(const CVector& pos, float radius, float amount);
+    // a genkidama's wave reached `ped`. True = it is a boss: leave it alone (if the genkidama is mine it
+    // takes a share of its life)
+    static bool OnGenkidama(CPed* ped, bool mine);
+    // my melee hit on a ped (not a boss) another PC drives (see PlayerHooks)
     static void RelayMeleeHit(class CNetworkPed* networkPed, int weapon, float damage);
 
     // the bestiary (F2 menu): one progress for the whole server

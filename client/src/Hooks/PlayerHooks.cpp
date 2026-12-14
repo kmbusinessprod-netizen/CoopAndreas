@@ -223,6 +223,32 @@ static bool IsStarHitFromPlayer(uintptr_t calculator)
            CNetworkPlayerManager::GetPlayer(damager) != nullptr;
 }
 
+static bool IsAnyPlayer(CEntity* entity)
+{
+    return entity && entity->m_nType == ENTITY_TYPE_PED &&
+           (entity == FindPlayerPed(0) || CNetworkPlayerManager::GetPlayer(entity) != nullptr);
+}
+
+// [private build] CWeapon::GenerateDamageEvent(victim, damager, weapon, damage, piece, direction): where
+// the game starts to hurt a ped with a blow or a bullet, before it checks proofs and before anything
+// reacts. False = nothing happened at all.
+static bool __cdecl CWeapon__GenerateDamageEvent_Hook(
+    CPed* victim, CEntity* damager, int weaponType, int damage, int pedPiece, int direction)
+{
+    if (victim)
+    {
+        // the Misterix star (brass knuckles, weapon 1) between players: no damage, no flinch, no fall,
+        // on the PC of the one who swings and on the PC of the one who is hit
+        if (weaponType == 1 && damager != victim && IsAnyPlayer(victim) && IsAnyPlayer(damager))
+            return false;
+        // a boss: only its shared life counts (and my hit is counted there)
+        if (CMisterix::OnDamageEvent(victim, damager, weaponType, (float)damage))
+            return false;
+    }
+    return plugin::CallAndReturn<bool, 0x73A530, CPed*, CEntity*, int, int, int, int>(
+        victim, damager, weaponType, damage, pedPiece, direction);
+}
+
 void __fastcall CPedDamageResponseCalculator__ComputeWillKillPed_Hook(
     uintptr_t This, SKIP_EDX, CPed* ped, CPedDamageResponseInfo* dmgResponse, bool speak)
 {
@@ -230,6 +256,20 @@ void __fastcall CPedDamageResponseCalculator__ComputeWillKillPed_Hook(
     float health = ped->m_fHealth, armour = ped->m_fArmour;
 
     plugin::CallMethod<0x4B3210, uintptr_t>(This, ped, dmgResponse, speak);
+
+    // [private build] a Misterix boss: its life is on the server, the same for everybody. Nothing hurts the
+    // ped itself; what my own player did is counted (+0x4 is the damage the weapon wanted to do).
+    if (ped != me &&
+        CMisterix::OnDamageComputed(ped, *(CEntity**)This, *(int*)(This + 0xC), *(float*)(This + 0x4)))
+    {
+        ped->m_fHealth = health;
+        ped->m_fArmour = armour;
+        dmgResponse->m_bHealthZero = false;
+        dmgResponse->m_bForceDeath = false;
+        dmgResponse->m_fDamageHealth = 0.0f;
+        dmgResponse->m_fDamageArmor = 0.0f;
+        return;
+    }
 
     if (ped == me)
     {
@@ -248,20 +288,6 @@ void __fastcall CPedDamageResponseCalculator__ComputeWillKillPed_Hook(
     if (ped->m_nPedType > 3)  // peds
     {
         auto networkPed = CNetworkPedManager::GetPed(ped);
-        // [private build] a Misterix monster this PC drives takes more damage: a boss, not a wall
-        if (!networkPed || networkPed->m_bSyncing)
-        {
-            float mult = CMisterix::BossMultiplier(ped);
-            float dealt = health - ped->m_fHealth;
-            if (mult > 1.0f && dealt > 0.0f)
-            {
-                float extra = dealt * (mult - 1.0f);
-                dmgResponse->m_fDamageHealth += extra;
-                ped->m_fHealth = std::max(0.0f, ped->m_fHealth - extra);
-                if (ped->m_fHealth <= 0.0f)
-                    dmgResponse->m_bHealthZero = true;
-            }
-        }
         if (networkPed)
         {
             if (!networkPed->m_bSyncing)
@@ -500,6 +526,11 @@ void PlayerHooks::InjectHooks()
     patch::RedirectCall(0x67E840, CTaskSimpleJetPack__DropJetPack_Hook);
 
     patch::RedirectCall(0x4B5B27, CPedDamageResponseCalculator__ComputeWillKillPed_Hook);
+
+    // [private build] every call of CWeapon::GenerateDamageEvent (0x73A530)
+    for (int address : {0x5659D1, 0x567B5B, 0x60508B, 0x607FBE, 0x608217, 0x60A943, 0x61CD40, 0x736306, 0x73A0C5,
+             0x73B074, 0x73BA50})
+        patch::RedirectCall(address, CWeapon__GenerateDamageEvent_Hook);
 
     patch::RedirectCall(0x4577E6, CPlayerPed__CanPlayerStartMission_Hook);
     patch::RedirectCall(0x4895B0, CPlayerPed__CanPlayerStartMission_Hook);

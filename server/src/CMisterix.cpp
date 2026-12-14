@@ -1,7 +1,9 @@
 #include "stdafx.h"
 #include "CMisterix.h"
 #include <chrono>
+#include <algorithm>
 #include <fstream>
+#include <map>
 #include <string>
 
 using P = Packets::Misterix::Misterix;
@@ -16,6 +18,54 @@ static bool s_progressLoaded = false;
 static const uint32_t OWNER_LEFT_COOLDOWN_S = 30;
 static const uint32_t MAX_COOLDOWN_S = 3600;
 static const uint32_t TABLE_EVERY_MS = 5000;
+
+// ------------------------------------------------------------------------------------------ bosses
+//
+// The life of a monster is kept here, not in anybody's game: every PC reports the damage of its own player,
+// the server takes it away and tells everybody. So the boss is the same for all, whoever syncs its ped.
+struct Boss
+{
+    pedid_t ped;
+    uint8_t myth = 0;
+    float hp = 0.0f, maxHp = 0.0f;
+    uint32_t createdAt = 0, lastSent = 0, deadAt = 0;
+    bool dirty = false;
+};
+static std::map<uint64_t, Boss> s_bosses;
+
+// what one player can take from a boss: a burst, then this much per second (no weapon melts it at once)
+struct Bucket
+{
+    float tokens = 0.0f;
+    uint32_t last = 0;
+};
+static std::map<CNetworkPlayer*, Bucket> s_buckets;
+static const float BUCKET_MAX = 3000.0f;
+static const float BUCKET_PER_SECOND = 700.0f;
+static const float HIT_MAX = 3000.0f;
+static const float GENKIDAMA_SHARE = 0.4f;       // of the whole life
+static const float EXTRA_LIFE_PER_PLAYER = 0.35f;  // 2 players: x1.35, 6 players: x2.75
+static const uint32_t BOSS_EVERY_MS = 2000;
+static const uint32_t BOSS_DEAD_MS = 8000;       // a dead boss is repeated this long, then forgotten
+static const uint32_t BOSS_GRACE_MS = 6000;      // its ped may reach the server a moment after it
+
+static void SendBoss(Boss& b, uint32_t now, CNetworkPlayer* onlyTo = nullptr)
+{
+    P p{};
+    p.kind = P::BOSS;
+    p.myth = b.myth;
+    p.ped = b.ped;
+    p.amount = b.hp;
+    p.target = (uint32_t)b.maxHp;
+    if (onlyTo)
+        GetPacketFactory().Send(p, onlyTo);
+    else
+    {
+        GetPacketFactory().SendToAll(p);
+        b.lastSent = now;
+        b.dirty = false;
+    }
+}
 
 static uint32_t NowMs()
 {
@@ -118,9 +168,73 @@ void CMisterix::OnPacket(P* packet, CNetworkPlayer* player)
         ms_mythPeds.insert(packet->ped.packed());
         packet->senderPlayerid = player->m_playerId;
         GetPacketFactory().SendToAll(*packet, player);
+        if (packet->amount > 0.0f && !s_bosses.count(packet->ped.packed()))
+        {
+            if (s_bosses.size() > 200)
+                s_bosses.clear();
+            float base = std::min(std::max(packet->amount, 100.0f), 200000.0f);
+            int players = (int)CNetworkPlayerManager::m_pPlayers.size();
+            Boss b;
+            b.ped = packet->ped;
+            b.myth = packet->myth;
+            b.maxHp = base * (1.0f + EXTRA_LIFE_PER_PLAYER * (float)std::max(0, players - 1));
+            b.hp = b.maxHp;
+            b.createdAt = NowMs();
+            s_bosses[packet->ped.packed()] = b;
+            SendBoss(s_bosses[packet->ped.packed()], NowMs());
+            printf("[Misterix] : jefe del mito %d, vida %.0f (%d jugadores)\n", myth, b.maxHp, players);
+        }
         break;
     }
     case P::PED_HIT:
+    {
+        if (!packet->ped.valid())
+            return;
+        auto it = s_bosses.find(packet->ped.packed());
+        if (it == s_bosses.end())
+        {
+            // not a boss: its syncer applies the hit
+            packet->senderPlayerid = player->m_playerId;
+            GetPacketFactory().SendToAll(*packet, player);
+            return;
+        }
+        Boss& b = it->second;
+        if (b.hp <= 0.0f)
+            return;
+        uint32_t now = NowMs();
+        float amount = packet->amount;
+        if (packet->value == P::GENKIDAMA)
+            amount = b.maxHp * GENKIDAMA_SHARE;
+        else if (packet->value == P::DIED)
+            amount = b.hp;
+        else
+        {
+            if (!(amount > 0.0f))
+                return;  // (also NaN)
+            amount = std::min(amount, HIT_MAX);
+            Bucket& bucket = s_buckets[player];
+            if (bucket.last == 0)
+                bucket.tokens = BUCKET_MAX;
+            else
+                bucket.tokens = std::min(BUCKET_MAX, bucket.tokens + (now - bucket.last) / 1000.0f * BUCKET_PER_SECOND);
+            bucket.last = now ? now : 1;
+            amount = std::min(amount, bucket.tokens);
+            bucket.tokens -= amount;
+            if (!(amount > 0.0f))
+                return;
+        }
+        b.hp -= amount;
+        if (b.hp <= 0.0f)
+        {
+            b.hp = 0.0f;
+            b.deadAt = now ? now : 1;
+            SendBoss(b, now);
+            printf("[Misterix] : jefe del mito %d muerto (ultimo golpe: %s)\n", (int)b.myth, player->m_Name);
+        }
+        else
+            b.dirty = true;
+        break;
+    }
     case P::HIT:
     {
         packet->senderPlayerid = player->m_playerId;
@@ -145,8 +259,36 @@ void CMisterix::TellMythPed(CNetworkPlayer* player, const pedid_t& ped)
     GetPacketFactory().Send(p, player);
 }
 
+void CMisterix::UpdateBosses(uint32_t now)
+{
+    for (auto it = s_bosses.begin(); it != s_bosses.end();)
+    {
+        Boss& b = it->second;
+        bool gone = false;
+        if (b.deadAt != 0)
+            gone = now - b.deadAt > BOSS_DEAD_MS;
+        else if (now - b.createdAt > BOSS_GRACE_MS)
+            gone = CNetworkPedManager::GetPed(b.ped) == nullptr;  // removed (everybody went away...)
+        if (gone)
+        {
+            P p{};
+            p.kind = P::BOSS_GONE;
+            p.myth = b.myth;
+            p.ped = b.ped;
+            GetPacketFactory().SendToAll(p);
+            it = s_bosses.erase(it);
+            continue;
+        }
+        uint32_t every = b.deadAt != 0 ? 1000 : BOSS_EVERY_MS;
+        if ((b.dirty && now - b.lastSent >= 150) || now - b.lastSent >= every)
+            SendBoss(b, now);
+        ++it;
+    }
+}
+
 void CMisterix::PlayerLeft(CNetworkPlayer* player)
 {
+    s_buckets.erase(player);
     bool changed = false;
     for (int i = 0; i < P::MAX_MYTHS; i++)
     {
@@ -167,8 +309,14 @@ void CMisterix::PlayerLeft(CNetworkPlayer* player)
 
 void CMisterix::Update()
 {
-    static uint32_t lastRun = 0, lastTable = 0;
+    static uint32_t lastRun = 0, lastTable = 0, lastBosses = 0;
     uint32_t now = NowMs();
+    if (now - lastBosses >= 100)
+    {
+        lastBosses = now;
+        if (!s_bosses.empty())
+            UpdateBosses(now);
+    }
     if (now - lastRun < 500)
         return;
     lastRun = now;

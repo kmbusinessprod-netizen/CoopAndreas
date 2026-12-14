@@ -2,6 +2,7 @@
 #include "CKamehameha.h"
 #include "CGenkidama.h"
 #include "CSoundFile.h"
+#include "CMisterix.h"
 #include "CFlight.h"
 #include "FxManager_c.h"
 #include "CCoronas.h"
@@ -295,6 +296,8 @@ void Draw(Caster& c)
         {
             if (length > 3.5f)
                 Command<Commands::ADD_EXPLOSION_NO_SOUND>(hit.x, hit.y, hit.z, c.level > 0.6f ? 7 : 8);
+            // (a script explosion has no author: the Misterix bosses are told by hand)
+            CMisterix::BlastDamage(hit, 9.0f, c.level > 0.6f ? 900.0f : 500.0f);
         }
         else
         {

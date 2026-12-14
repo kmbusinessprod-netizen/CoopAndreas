@@ -292,6 +292,7 @@ public:
             CEmoteWheel::Draw();
             CFlight::Draw();
             CGenkidama::Draw();
+            CMisterix::Draw();
 
             if (FrontEndMenuManager.m_bPrefsShowHud)
             {

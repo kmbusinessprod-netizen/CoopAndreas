@@ -381,3 +381,23 @@ Direcciones = gta_sa.exe 1.0 US (HOODLUM, MD5 170b3a9108687b26da2d8901c6948a18).
 - CNetworkPed: modelo de ped desconocido -> no se crea (antes crash) (jugador sin Misterix).
 - Dudas a probar: ModLoader + coop arrancan juntos?; fantasma de la casa (se uso el interior actual en vez
   de 5); daño de armas de fuego de monstruos a jugadores remotos (depende de PED_SHOT_SYNC).
+
+## Jefes del Misterix con vida compartida - SIN PROBAR EN JUEGO
+- Visto en gta_sa.exe (objdump): CEventDamage::AffectsPed NO estaba enganchado (los RedirectCall de
+  DamageHooks estan comentados), por eso el arreglo anterior de la estrella no hacia nada. Todo golpe y
+  bala pasa por CWeapon::GenerateDamageEvent (0x73A530, cdecl: victima, atacante, arma, dano, pieza,
+  direccion), 11 llamadas: 0x5659D1 0x567B5B 0x60508B 0x607FBE 0x608217 0x60A943 0x61CD40 (FightHitPed)
+  0x736306 0x73A0C5 0x73B074 0x73BA50 (DoBulletImpact). Dentro: AffectsPed (proofs) y si pasa
+  ComputeDamageResponse. Las explosiones no pasan por ahi (van directo a ComputeDamageResponse).
+- Estrella (arma 1) entre jugadores: el hook de GenerateDamageEvent devuelve false -> ni dano ni evento
+  (sin animacion). melee.dat del Misterix: radio del combo SWORD 33.0 -> 3.0.
+- Jefe = ped creado por un mito con BossLife(modelo) > 0. Vida en el servidor (server CMisterix, s_bosses):
+  PED lleva la vida base, el servidor la escala (x(1+0.35*(jugadores-1))) y manda BOSS (vida, max) a todos
+  cada 2 s y en cada cambio. Cada PC cuenta SOLO el dano de su jugador (ShapeDamage: bala = dano del arma
+  max 200, melee x3 max 250, explosion max 1500) y lo manda (PED_HIT, junta 100 ms). Servidor: cubo por
+  jugador (3000 de golpe, 700/s). Genkidama = 40% de la vida. A 0: BOSS con 0 y el que sincroniza el ped lo
+  mata (quita proofs, SET_CHAR_HEALTH 0, y si no TASK_DIE). El ped en si no recibe dano en ningun PC
+  (hooks), sin importar proofs ni quien lo sincroniza (antes: al pasar a otro PC llegaba con 255 de vida
+  y sin proofs -> se podia matar).
+- Musica: suena si el servidor tiene algun jefe vivo (para todos, sin distancia).
+- Barra de vida del jefe mas cercano (<150 m) arriba al centro: CMisterix::Draw.
