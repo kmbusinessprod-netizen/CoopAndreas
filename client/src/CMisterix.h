@@ -22,6 +22,11 @@ public:
 
     static bool IsInstalled();
 
+    // damage on a monster this PC drives is multiplied by this (1 = not a monster)
+    static float BossMultiplier(CPed* ped);
+    // my melee hit on a ped another PC drives (see PlayerHooks)
+    static void RelayMeleeHit(class CNetworkPed* networkPed, int weapon, float damage);
+
     // the bestiary (F2 menu): one progress for the whole server
     static int GuideCount();
     static int DiscoveredCount();

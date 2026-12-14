@@ -247,10 +247,33 @@ void __fastcall CPedDamageResponseCalculator__ComputeWillKillPed_Hook(
 
     if (ped->m_nPedType > 3)  // peds
     {
-        if (auto networkPed = CNetworkPedManager::GetPed(ped))
+        auto networkPed = CNetworkPedManager::GetPed(ped);
+        // [private build] a Misterix monster this PC drives takes more damage: a boss, not a wall
+        if (!networkPed || networkPed->m_bSyncing)
+        {
+            float mult = CMisterix::BossMultiplier(ped);
+            float dealt = health - ped->m_fHealth;
+            if (mult > 1.0f && dealt > 0.0f)
+            {
+                float extra = dealt * (mult - 1.0f);
+                dmgResponse->m_fDamageHealth += extra;
+                ped->m_fHealth = std::max(0.0f, ped->m_fHealth - extra);
+                if (ped->m_fHealth <= 0.0f)
+                    dmgResponse->m_bHealthZero = true;
+            }
+        }
+        if (networkPed)
         {
             if (!networkPed->m_bSyncing)
             {
+                // [private build] my melee hit on a ped another PC drives was lost (only guns are synced):
+                // send it to that PC
+                float damage = dmgResponse->m_fDamageHealth + dmgResponse->m_fDamageArmor;
+                CEntity* damager = *(CEntity**)This;
+                int weapon = *(int*)(This + 0xC);
+                if (damager == me && weapon >= 0 && weapon <= 15 && damage > 0.0f)
+                    CMisterix::RelayMeleeHit(networkPed, weapon, damage);
+
                 if (networkPed->m_fHealth >= 1.0f)
                 {
                     ped->m_fHealth = networkPed->m_fHealth;

@@ -120,6 +120,7 @@ void CMisterix::OnPacket(P* packet, CNetworkPlayer* player)
         GetPacketFactory().SendToAll(*packet, player);
         break;
     }
+    case P::PED_HIT:
     case P::HIT:
     {
         packet->senderPlayerid = player->m_playerId;

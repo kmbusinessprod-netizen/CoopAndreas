@@ -22,6 +22,8 @@
 //   DONE     owner  -> server             "myth N is over" (value = seconds until it can happen again)
 //   HIT      owner  -> server -> everyone a monster of the owner hit player `target` in melee (the ped sync
 //                                         does not carry melee): `amount` of damage for that player
+//   PED_HIT  player -> server -> everyone my melee hit of `amount` (`value` = weapon) on `ped`, which another
+//                                         PC drives: that PC applies it (only guns are synced otherwise)
 //   PED      owner  -> server -> everyone `ped` is a monster of myth N. The server may then hand it to the
 //                                         closest player (like a random ped) when its syncer dies or goes far,
 //                                         and whoever syncs it keeps it hunting
@@ -47,6 +49,7 @@ public:
         DONE = 3,
         HIT = 4,
         PED = 5,
+        PED_HIT = 6,
     };
 
     enum eState : uint8_t

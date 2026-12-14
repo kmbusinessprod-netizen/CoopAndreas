@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "CMisterix.h"
 #include "CRadarSync.h"
+#include "CSoundFile.h"
 #include <CModelInfo.h>
 #include <CRadar.h>
 #include <CGame.h>
@@ -1332,6 +1333,36 @@ struct Adopted
 };
 std::vector<Adopted> s_adopted;
 
+// the monsters and how much life the script gives them (data\script\main.scm of the mod)
+int BossHealth(int model)
+{
+    switch (model)
+    {
+    case 265: return 10000;  // Piggsy
+    case 266: return 5000;   // Bigfoot
+    case 144: return 10000;  // Leatherface
+    case 166: return 10000;  // Jason
+    case 252: return 500;    // Nemesis
+    case 33: return 800;     // the cowboy
+    case 145: return 600;    // the demons
+    case 165: return 500;    // the lizard
+    case 179: return 300;    // Samara
+    case 214: return 200;    // the yeti
+    case 146: return 200;    // the aliens
+    default: return 0;
+    }
+}
+
+bool s_applyingRelay = false;  // (a relayed hit is multiplied once, by hand)
+
+// the music of the hunt
+unsigned int s_music = 0;
+float s_musicVolume = 0.0f;
+unsigned int s_musicLastNear = 0;
+const float MUSIC_VOLUME = 0.3f;       // in the background (times the game's sound effects volume)
+const float MUSIC_RANGE = 250.0f;      // a monster to kill this close
+const unsigned int MUSIC_GRACE = 2000; // no monster around for this long: fade out
+
 bool InMyRuns(int handle)
 {
     for (Run& r : s_runs)
@@ -1396,6 +1427,56 @@ void UpdateAdopted(unsigned int now)
             SetTarget(it->hunter, best);
         ++it;
     }
+}
+
+// a monster to kill (alive, one of the myths) close to me
+bool BossNearby(CPlayerPed* me)
+{
+    CVector pos = me->GetPosition();
+    for (int i = 0; i < CPools::ms_pPedPool->m_nSize; i++)
+    {
+        CPed* ped = CPools::ms_pPedPool->GetAt(i);
+        if (!ped || ped->m_fHealth <= 0.0f || !BossHealth(ped->m_nModelIndex) || ped->IsPlayer())
+            continue;
+        if (!IsMythPed(ped) && !InMyRuns(CPools::GetPedRef(ped)))
+            continue;  // (a pedestrian that shares the model)
+        if ((ped->GetPosition() - pos).Magnitude() < MUSIC_RANGE)
+            return true;
+    }
+    return false;
+}
+
+// starts with the hunt, fades in, fades out when the monster dies or the myth ends
+void UpdateMusic(CPlayerPed* me, unsigned int now)
+{
+    static unsigned int lastCheck = 0, lastFrame = 0;
+    float dt = lastFrame ? (now - lastFrame) / 1000.0f : 0.0f;
+    lastFrame = now;
+    if (now - lastCheck > 500)
+    {
+        lastCheck = now;
+        if (me && BossNearby(me))
+            s_musicLastNear = now;
+    }
+    bool want = s_musicLastNear && now - s_musicLastNear < MUSIC_GRACE;
+    if (want && !s_music)
+    {
+        s_music = CSoundFile::Play("misterio_musica.mp3", true);
+        s_musicVolume = 0.0f;
+    }
+    if (!s_music)
+        return;
+    if (want)
+        s_musicVolume = std::min(MUSIC_VOLUME, s_musicVolume + dt * MUSIC_VOLUME / 2.0f);  // 2 s in
+    else
+        s_musicVolume = std::max(0.0f, s_musicVolume - dt * MUSIC_VOLUME / 4.0f);          // 4 s out
+    if (s_musicVolume <= 0.0f && !want)
+    {
+        CSoundFile::Stop(s_music);
+        s_music = 0;
+        return;
+    }
+    CSoundFile::SetVolume(s_music, s_musicVolume);
 }
 
 void ResetSession()
@@ -1622,6 +1703,7 @@ void CMisterix::Process()
     }
 
     UpdateGuide(me, settled, now);
+    UpdateMusic(me, now);
 
     if (settled)
     {
@@ -1707,6 +1789,21 @@ void CMisterix::OnPacket(Packets::Misterix::Misterix* packet)
         if (packet->ped.valid())
             s_mythPeds.insert(packet->ped.packed());
         break;
+    case P::PED_HIT:
+    {
+        // a player's melee hit on a ped I drive
+        CNetworkPed* networkPed = packet->ped.valid() ? CNetworkPedManager::GetPed(packet->ped) : nullptr;
+        CPed* ped = networkPed ? networkPed->m_pPed : nullptr;
+        if (!networkPed || !networkPed->m_bSyncing || !CPoolGuard::IsPedAlive(ped) || ped->m_fHealth <= 0.0f)
+            break;
+        if (ped->m_nPhysicalFlags.bMeleeProof || !(packet->amount > 0.0f))
+            break;
+        float damage = std::min(packet->amount, 5000.0f) * BossMultiplier(ped);
+        s_applyingRelay = true;
+        Command<Commands::DAMAGE_CHAR>(CPools::GetPedRef(ped), std::max(1, (int)damage), 0);
+        s_applyingRelay = false;
+        break;
+    }
     case P::HIT:
     {
         if (packet->target != CNetworkPlayerManager::m_localPlayerId.value())
@@ -1790,4 +1887,32 @@ std::string CMisterix::BestiaryHint(int i)
     if (GUIDES[i].hint)
         return GUIDES[i].hint;
     return "Explora la base Chuckup de Las Venturas...";
+}
+
+float CMisterix::BossMultiplier(CPed* ped)
+{
+    if (!ped || s_applyingRelay)
+        return 1.0f;
+    int hp = BossHealth(ped->m_nModelIndex);
+    if (!hp || ped->IsPlayer() || (!IsMythPed(ped) && !InMyRuns(CPools::GetPedRef(ped))))
+        return 1.0f;
+    // like a boss: about 1200 points of "real" life for the big ones, a bit stronger weapons for the rest
+    return std::max(1.5f, hp / 1200.0f);
+}
+
+void CMisterix::RelayMeleeHit(CNetworkPed* networkPed, int weapon, float damage)
+{
+    if (!networkPed || !CNetwork::m_bConnected)
+        return;
+    static unsigned int lastSent = 0;
+    unsigned int now = GetTickCount();
+    if (now - lastSent < 120)
+        return;  // (one swing can report the same hit more than once)
+    lastSent = now;
+    P p{};
+    p.kind = P::PED_HIT;
+    p.ped = networkPed->m_pedId;
+    p.value = (uint16_t)weapon;
+    p.amount = damage;
+    GetPacketFactory().Send(p);
 }
