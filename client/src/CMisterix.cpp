@@ -4,6 +4,7 @@
 #include <CModelInfo.h>
 #include <CRadar.h>
 #include <CGame.h>
+#include <set>
 
 // Everything below follows data\script\main.scm of "Misterix Mod (Repack 2021)" instruction by
 // instruction (the offsets in the comments are the ones of that file). The parameter types matter:
@@ -156,6 +157,7 @@ uint32_t s_discovered = 0;                // the group's progress (from the serv
 bool s_tableSeen = false;                 // the first table of a session only sets it, without announcing
 int s_markers[M_COUNT] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 bool s_hinted[M_COUNT] = {};
+std::set<uint64_t> s_mythPeds;  // packed pedids of every monster (mine and the others')
 unsigned int s_lastRequest[M_COUNT] = {};
 unsigned int s_offlineIdleAt[M_COUNT] = {};
 
@@ -204,6 +206,19 @@ void CarDo(int handle, A... args)
 {
     if (Car(handle))
         Command<C>(handle, args...);
+}
+
+// this PC drives the ped: not synced at all, or synced by me (after a handover another PC may drive it)
+bool ISync(CPed* ped)
+{
+    CNetworkPed* networkPed = ped ? CNetworkPedManager::GetPed(ped) : nullptr;
+    return !networkPed || networkPed->m_bSyncing;
+}
+
+bool IsMythPed(CPed* ped)
+{
+    CNetworkPed* networkPed = ped ? CNetworkPedManager::GetPed(ped) : nullptr;
+    return networkPed && s_mythPeds.count(networkPed->m_pedId.packed()) != 0;
 }
 
 int MyRef()
@@ -339,6 +354,18 @@ int CreateChar(Run& r, int pedType, int model, float x, float y, float z)
     if (!Ped(handle))
         return -1;
     r.peds.push_back(handle);
+    if (CNetworkPed* networkPed = CNetworkPedManager::GetPed(Ped(handle)))
+    {
+        s_mythPeds.insert(networkPed->m_pedId.packed());
+        if (CNetwork::m_bConnected)
+        {
+            P p{};
+            p.kind = P::PED;
+            p.myth = (uint8_t)(&r - s_runs);
+            p.ped = networkPed->m_pedId;
+            GetPacketFactory().Send(p);
+        }
+    }
     return handle;
 }
 
@@ -395,6 +422,12 @@ void UpdateHunters(Run& r)
             it = r.hunters.erase(it);
             continue;
         }
+        if (!ISync(monster))
+        {
+            it->target = 0;  // another PC drives it now (it took it over): it hunts from there
+            ++it;
+            continue;
+        }
         CPed* current = Ped(it->target);
         if (current && current->m_fHealth <= 0.0f)
         {
@@ -446,8 +479,8 @@ void Finish(int myth, bool deleteEntities)
     Run& r = s_runs[myth];
     for (int ped : r.peds)
     {
-        if (!Ped(ped))
-            continue;
+        if (!Ped(ped) || !ISync(Ped(ped)))
+            continue;  // (driven by another PC now: it looks after it)
         if (deleteEntities)
             Command<Commands::DELETE_CHAR>(ped);
         else
@@ -1022,6 +1055,7 @@ void Care(int myth, unsigned int now)
     r.lastCare = now;
 
     float nearest = 1e9f;
+    bool othersDrive = false;  // a monster was taken over by another PC: that one decides when it goes
     for (auto it = r.peds.begin(); it != r.peds.end();)
     {
         CPed* ped = Ped(*it);
@@ -1032,10 +1066,13 @@ void Care(int myth, unsigned int now)
         }
         if (ped->m_fHealth <= 0.0f || Command<Commands::IS_CHAR_DEAD>(*it))
         {
-            Command<Commands::MARK_CHAR_AS_NO_LONGER_NEEDED>(*it);
+            if (ISync(ped))
+                Command<Commands::MARK_CHAR_AS_NO_LONGER_NEEDED>(*it);
             it = r.peds.erase(it);
             continue;
         }
+        if (!ISync(ped))
+            othersDrive = true;
         nearest = std::min(nearest, NearestPlayerDistance(ped->GetPosition()));
         ++it;
     }
@@ -1063,13 +1100,13 @@ void Care(int myth, unsigned int now)
         Finish(myth, false);
         return;
     }
-    if (!r.bodyDone && now - r.startedAt > BODY_TIMEOUT_MS)
+    if (!r.bodyDone && now - r.startedAt > BODY_TIMEOUT_MS && !othersDrive)
     {
         Finish(myth, true);
         return;
     }
     // (only once the script is over: the Epsilon truck, for one, is created 2 km below its player)
-    if (r.bodyDone && hasEntities && nearest > std::max(FAR_DISTANCE, TRIGGERS[myth].r + 150.0f))
+    if (r.bodyDone && hasEntities && !othersDrive && nearest > std::max(FAR_DISTANCE, TRIGGERS[myth].r + 150.0f))
     {
         if (r.farSince == 0)
             r.farSince = now;
@@ -1283,6 +1320,84 @@ void ClearGuide()
     }
 }
 
+// ------------------------------------------------------------------------------------------ adopted monsters
+//
+// A monster whose owner died or went far is handed to the closest player (the server does it, like for
+// random peds). The PC that drives it now keeps it hunting, and removes it when everybody left it alone.
+
+struct Adopted
+{
+    Hunter hunter;
+    unsigned int farSince;
+};
+std::vector<Adopted> s_adopted;
+
+bool InMyRuns(int handle)
+{
+    for (Run& r : s_runs)
+        if (r.active)
+            for (int ped : r.peds)
+                if (ped == handle)
+                    return true;
+    return false;
+}
+
+void UpdateAdopted(unsigned int now)
+{
+    // monsters I drive that no script of mine created
+    for (CNetworkPed* networkPed : CNetworkPedManager::m_pPeds)
+    {
+        CPed* ped = networkPed->m_pPed;
+        if (!networkPed->m_bSyncing || !ped || ped->m_fHealth <= 0.0f || !s_mythPeds.count(networkPed->m_pedId.packed()))
+            continue;
+        int handle = CPools::GetPedRef(ped);
+        if (InMyRuns(handle))
+            continue;
+        bool known = false;
+        for (Adopted& a : s_adopted)
+            known |= a.hunter.ped == handle;
+        if (!known)
+        {
+            ped->SetCharCreatedBy(2);  // a mission char: the population must not take it away
+            s_adopted.push_back({{handle, 0}, 0});
+        }
+    }
+    for (auto it = s_adopted.begin(); it != s_adopted.end();)
+    {
+        CPed* monster = Ped(it->hunter.ped);
+        if (!monster || monster->m_fHealth <= 0.0f || !ISync(monster))
+        {
+            if (monster && monster->m_fHealth <= 0.0f && ISync(monster))
+                Command<Commands::MARK_CHAR_AS_NO_LONGER_NEEDED>(it->hunter.ped);
+            it = s_adopted.erase(it);  // dead, gone, or handed on again
+            continue;
+        }
+        if (NearestPlayerDistance(monster->GetPosition()) > FAR_DISTANCE)
+        {
+            if (it->farSince == 0)
+                it->farSince = now;
+            else if (now - it->farSince > FAR_MS)
+            {
+                Command<Commands::DELETE_CHAR>(it->hunter.ped);  // (synced: gone for everybody)
+                it = s_adopted.erase(it);
+                continue;
+            }
+        }
+        else
+            it->farSince = 0;
+
+        CPed* current = Ped(it->hunter.target);
+        if (current && current->m_fHealth <= 0.0f)
+            current = nullptr;
+        float bestD = 0.0f;
+        CPed* best = NearestLivingPlayer(monster->GetPosition(), 300.0f, &bestD);
+        if (best && (!current || (best != current &&
+                                     bestD + 15.0f < (current->GetPosition() - monster->GetPosition()).Magnitude())))
+            SetTarget(it->hunter, best);
+        ++it;
+    }
+}
+
 void ResetSession()
 {
     // a new game: every handle of the old one is gone with it
@@ -1292,6 +1407,8 @@ void ResetSession()
         p = -1;
     s_cashPickup = -1;
     RemoveBlip(s_baseBlip);  // (a reconnect keeps the same game: no second base icon)
+    s_mythPeds.clear();
+    s_adopted.clear();
     ClearGuide();
     s_tableSeen = false;
     s_worldApplied = false;
@@ -1560,6 +1677,7 @@ void CMisterix::Process()
         for (Run& r : s_runs)
             if (r.active)
                 UpdateHunters(r);
+        UpdateAdopted(now);
     }
 }
 
@@ -1584,6 +1702,10 @@ void CMisterix::OnPacket(Packets::Misterix::Misterix* packet)
             else
                 SendPacket(P::DONE, packet->myth, 5);  // cannot do it: give it back
         }
+        break;
+    case P::PED:
+        if (packet->ped.valid())
+            s_mythPeds.insert(packet->ped.packed());
         break;
     case P::HIT:
     {
@@ -1612,14 +1734,8 @@ void CMisterix::OnPedDamagedNetworkPlayer(CEntity* damager, CPed* victim, int we
     // (0 fist .. 15 cane; 9 is the chainsaw)
     if (weaponType < 0 || weaponType > 15)
         return;
-    bool mine = false;
-    for (Run& r : s_runs)
-    {
-        if (!r.active)
-            continue;
-        for (Hunter& h : r.hunters)
-            mine |= Ped(h.ped) == ped;
-    }
+    // one of the monsters this PC drives (created here, or taken over)
+    bool mine = ISync(ped) && (IsMythPed(ped) || InMyRuns(CPools::GetPedRef(ped)));
     if (!mine)
         return;
     CNetworkPlayer* player = CNetworkPlayerManager::GetPlayer(victim);

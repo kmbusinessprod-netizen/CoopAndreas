@@ -22,6 +22,9 @@
 //   DONE     owner  -> server             "myth N is over" (value = seconds until it can happen again)
 //   HIT      owner  -> server -> everyone a monster of the owner hit player `target` in melee (the ped sync
 //                                         does not carry melee): `amount` of damage for that player
+//   PED      owner  -> server -> everyone `ped` is a monster of myth N. The server may then hand it to the
+//                                         closest player (like a random ped) when its syncer dies or goes far,
+//                                         and whoever syncs it keeps it hunting
 namespace Packets::Misterix
 {
 class Misterix : public Packet
@@ -43,6 +46,7 @@ public:
         TABLE = 2,
         DONE = 3,
         HIT = 4,
+        PED = 5,
     };
 
     enum eState : uint8_t
@@ -60,6 +64,7 @@ public:
     float amount = 0.0f;  // HIT: damage
     uint8_t states[MAX_MYTHS] = {};  // TABLE
     uint32_t discovered = 0;         // TABLE: bit N = myth N found by the group
+    pedid_t ped{};                   // PED
 
 private:
     template <typename Stream>
@@ -76,6 +81,7 @@ private:
             serialize_uint8(stream, states[i]);
         }
         serialize_uint32(stream, discovered);
+        serialize_pedid(stream, ped);
         return true;
     }
 };

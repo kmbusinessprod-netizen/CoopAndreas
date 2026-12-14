@@ -347,10 +347,55 @@ static void Validate(CPlayerPed* ped, uint16_t skin)
     }
 }
 
+// [private build] after dying the player sometimes came back with a deformed body (bones twisted, the clothes
+// of CJ on a broken skeleton). Once he is back on his feet the body is rebuilt from scratch: a new model
+// instance for any skin, and the clothes of CJ on top for skin 0.
+static void RebuildAfterRespawn(CPlayerPed* me)
+{
+    int model = me->m_nModelIndex;
+    CTrace::Mark("skin: rebuild after respawn, model %d", model);
+    Command<Commands::CLEAR_CHAR_TASKS_IMMEDIATELY>(CPools::GetPedRef(me));  // (no animation left frozen)
+    if (model == 0)
+    {
+        CClothes::RebuildPlayer(me, false);
+        return;
+    }
+    using DeleteRwObject_t = void(__thiscall*)(CEntity*);
+    using SetModelIndex_t = void(__thiscall*)(CEntity*, unsigned int);
+    void** vtable = *(void***)me;
+    int savedAnimGroup = *(int*)((uintptr_t)me + 0x4D4);
+    ((DeleteRwObject_t)vtable[8])(me);
+    me->m_nModelIndex = 0xFFFF;
+    ((SetModelIndex_t)vtable[5])(me, model);
+    *(int*)((uintptr_t)me + 0x4D4) = savedAnimGroup;
+}
+
 void CSkin::Process2()
 {
     static unsigned int lastValidate = 0;
     CPlayerPed* me = FindPlayerPed(0);
+
+    static bool wasDead = false;
+    static unsigned int aliveSince = 0;
+    if (me && me->m_fHealth <= 0.0f)
+    {
+        wasDead = true;
+        aliveSince = 0;
+    }
+    else if (wasDead && GameIsPlayable(me))
+    {
+        if (aliveSince == 0)
+            aliveSince = GetTickCount();
+        else if (GetTickCount() - aliveSince > 1500)
+        {
+            wasDead = false;
+            bool pending = false;
+            for (auto& p : s_pending)
+                pending |= p.ped == me;
+            if (!pending)
+                RebuildAfterRespawn(me);
+        }
+    }
     if (GetTickCount() - lastValidate > 1000 && !CCutsceneMgr::ms_running)
     {
         lastValidate = GetTickCount();

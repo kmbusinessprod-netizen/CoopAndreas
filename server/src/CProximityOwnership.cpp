@@ -2,6 +2,7 @@
 #include "CProximityOwnership.h"
 #include "CNetworkPedManager.h"
 #include "CNetworkVehicleManager.h"
+#include "CMisterix.h"
 #include "network/packets/peds.h"
 #include "network/packets/vehicles.h"
 #include <chrono>
@@ -137,10 +138,12 @@ void CProximityOwnership::Update()
             oldSyncer ? oldSyncer->m_Name : "?", newSyncer->m_Name);
     }
 
-    // --- random peds on foot ------------------------------------------------------------------
+    // --- random peds on foot, and the Misterix monsters (their owner may die or go far away: the
+    //     closest player takes them over and keeps them hunting) ---------------------------------
     for (auto ped : CNetworkPedManager::m_pPeds)
     {
-        if (ped->m_pSyncer == nullptr || ped->m_nCreatedBy != RANDOM_CHAR || !ped->m_bOnFoot)
+        bool myth = CMisterix::IsMythPed(ped->m_pedId);
+        if (ped->m_pSyncer == nullptr || (ped->m_nCreatedBy != RANDOM_CHAR && !myth) || !ped->m_bOnFoot)
             continue;
         if (now - ped->m_nLastHandover < HANDOVER_COOLDOWN_MS)
             continue;
@@ -150,6 +153,8 @@ void CProximityOwnership::Update()
             continue;
 
         CNetworkPlayer* oldSyncer = ped->m_pSyncer;
+        if (myth)
+            CMisterix::TellMythPed(newSyncer, ped->m_pedId);
         HandOverPed(ped, newSyncer, now);
         printf("[Owner] : ped %s %s -> %s\n", to_string(ped->m_pedId).c_str(), oldSyncer->m_Name, newSyncer->m_Name);
     }

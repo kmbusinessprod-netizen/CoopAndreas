@@ -10,6 +10,7 @@ uint8_t CMisterix::ms_aState[P::MAX_MYTHS] = {};
 CNetworkPlayer* CMisterix::ms_apOwner[P::MAX_MYTHS] = {};
 uint32_t CMisterix::ms_anIdleAt[P::MAX_MYTHS] = {};
 uint32_t CMisterix::ms_nDiscovered = 0;
+std::set<uint64_t> CMisterix::ms_mythPeds;
 static bool s_progressLoaded = false;
 
 static const uint32_t OWNER_LEFT_COOLDOWN_S = 30;
@@ -108,6 +109,17 @@ void CMisterix::OnPacket(P* packet, CNetworkPlayer* player)
         printf("[Misterix] : mito %d terminado (%s), vuelve en %u s\n", myth, player->m_Name, seconds);
         break;
     }
+    case P::PED:
+    {
+        if (!packet->ped.valid())
+            return;
+        if (ms_mythPeds.size() > 4000)
+            ms_mythPeds.clear();  // (ids of long gone peds)
+        ms_mythPeds.insert(packet->ped.packed());
+        packet->senderPlayerid = player->m_playerId;
+        GetPacketFactory().SendToAll(*packet, player);
+        break;
+    }
     case P::HIT:
     {
         packet->senderPlayerid = player->m_playerId;
@@ -117,6 +129,19 @@ void CMisterix::OnPacket(P* packet, CNetworkPlayer* player)
     default:
         break;
     }
+}
+
+bool CMisterix::IsMythPed(const pedid_t& ped)
+{
+    return ms_mythPeds.count(ped.packed()) != 0;
+}
+
+void CMisterix::TellMythPed(CNetworkPlayer* player, const pedid_t& ped)
+{
+    P p{};
+    p.kind = P::PED;
+    p.ped = ped;
+    GetPacketFactory().Send(p, player);
 }
 
 void CMisterix::PlayerLeft(CNetworkPlayer* player)

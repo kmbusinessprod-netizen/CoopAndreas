@@ -212,13 +212,36 @@ void __fastcall CTaskSimpleJetPack__DropJetPack_Hook(CTaskSimpleJetPack* This, S
     plugin::CallMethod<0x67B660, CTaskSimpleJetPack*>(This, ped);  // CTaskSimpleJetPack::DropJetPack
 }
 
+// [private build] the Misterix turns the brass knuckles (weapon 1) into a golden star whose blow reaches
+// 33 m with 999 of damage (melee.dat, SWORD combo). Between players it only killed friends from far away:
+// the star of another player does nothing to me (it still works on peds and myths).
+static bool IsStarHitFromPlayer(uintptr_t calculator)
+{
+    CEntity* damager = *(CEntity**)calculator;         // CPedDamageResponseCalculator +0x0 m_pDamager
+    int weapon = *(int*)(calculator + 0xC);            // +0xC m_weaponType
+    return weapon == 1 && damager && damager->m_nType == ENTITY_TYPE_PED &&
+           CNetworkPlayerManager::GetPlayer(damager) != nullptr;
+}
+
 void __fastcall CPedDamageResponseCalculator__ComputeWillKillPed_Hook(
     uintptr_t This, SKIP_EDX, CPed* ped, CPedDamageResponseInfo* dmgResponse, bool speak)
 {
+    CPlayerPed* me = FindPlayerPed(0);
+    float health = ped->m_fHealth, armour = ped->m_fArmour;
+
     plugin::CallMethod<0x4B3210, uintptr_t>(This, ped, dmgResponse, speak);
 
-    if (ped == FindPlayerPed(0))
+    if (ped == me)
     {
+        if (IsStarHitFromPlayer(This))
+        {
+            ped->m_fHealth = health;
+            ped->m_fArmour = armour;
+            dmgResponse->m_bHealthZero = false;
+            dmgResponse->m_bForceDeath = false;
+            dmgResponse->m_fDamageHealth = 0.0f;
+            dmgResponse->m_fDamageArmor = 0.0f;
+        }
         return;
     }
 

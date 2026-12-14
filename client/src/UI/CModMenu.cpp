@@ -459,6 +459,23 @@ void CModMenu::Process()
         Toggle();
         return;
     }
+    // F3: straight to the bestiary of the Misterix (F3 again closes it)
+    static bool f3Was = false;
+    bool f3 = CPad::NewKeyState.FKeys[2] != 0;
+    bool f3Pressed = f3 && !f3Was;
+    f3Was = f3;
+    if (f3Pressed)
+    {
+        bool showing = ms_bOpen && ms_pages.size() == 1 && ms_pages.back().title.rfind("MISTERIOS", 0) == 0;
+        ms_pages.clear();
+        ms_bOpen = !showing;
+        if (ms_bOpen)
+        {
+            CModMenu m;
+            BuildMysteries(&m);
+        }
+        return;
+    }
     if (!ms_bOpen || ms_pages.empty() || CPrompt::IsActive())
         return;
 
