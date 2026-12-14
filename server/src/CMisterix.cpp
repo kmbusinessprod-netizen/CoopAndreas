@@ -40,8 +40,8 @@ struct Bucket
     uint32_t last = 0;
 };
 static std::map<CNetworkPlayer*, Bucket> s_buckets;
-static const float BUCKET_MAX = 1000.0f;
-static const float BUCKET_PER_SECOND = 250.0f;
+static const float BUCKET_MAX = 700.0f;   // (Leatherface for two players: about 1.5-2 minutes at best)
+static const float BUCKET_PER_SECOND = 160.0f;
 static const float HIT_MAX = 3000.0f;
 static const float GENKIDAMA_SHARE = 0.25f;      // of the whole life
 static const float EXTRA_LIFE_PER_PLAYER = 0.35f;  // 2 players: x1.35, 6 players: x2.75

@@ -404,3 +404,4 @@ Direcciones = gta_sa.exe 1.0 US (HOODLUM, MD5 170b3a9108687b26da2d8901c6948a18).
 - Ajuste tras prueba ("los matamos muy rapido"): estrella radio 3.0 -> 1.0 y 60 por golpe al jefe; melee x1.5
   max 80; balas x0.5 max 60; explosiones max 500; Kamehameha 200/350; servidor: cubo 1000 + 250/s por
   jugador; Genkidama 25%.
+- Segundo ajuste: cubo 700 + 160/s por jugador (Leatherface con 2 jugadores: 32400 de vida -> ~100 s minimo).
